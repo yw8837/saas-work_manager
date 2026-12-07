@@ -392,3 +392,47 @@ describe("고객 링크 화면: 확정된 추가 작업", () => {
     expect(screen.queryByTestId("revision-addons")).not.toBeInTheDocument();
   });
 });
+
+// 2026-12-07: 착수 전 질문 가운데 아직 답을 받지 않은 것을 고객 링크에서도 본다(1단계, 보여 주기만).
+describe("고객 링크 화면: 알려 주실 것(착수 전 질문)", () => {
+  const base = { title: "브랜드 사이트", packageName: "Standard", revision, badgeLabel: "보안 링크", footnote: "안내", onSubmit: vi.fn() };
+
+  it("남은 질문을 받을 자료 바로 아래에 같은 모양의 '알려 주실 것' 번호 목록으로 보여 준다", () => {
+    render(<PublicRevisionView {...base} intakePending={["참고 이미지"]} briefPending={["하고 싶은 일은?", "참고 예시는?"]} />);
+    const intake = screen.getByTestId("revision-intake-pending");
+    const brief = screen.getByTestId("revision-brief-pending");
+    expect(intake.nextElementSibling).toBe(brief);
+    expect(brief.className).toBe(intake.className);
+    // 제목은 카톡 안내문의 "[알려 주실 것]"과 같은 말이고, 받을 자료처럼 제목 태그가 아닌 굵은 글자다.
+    expect(brief.querySelector("strong")).toHaveTextContent(/^알려 주실 것$/);
+    expect(within(brief).queryByRole("heading")).not.toBeInTheDocument();
+    expect(within(intake).queryByRole("heading")).not.toBeInTheDocument();
+    const list = within(brief).getByRole("list");
+    expect(list.tagName).toBe("OL");
+    expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["하고 싶은 일은?", "참고 예시는?"]);
+    expect(brief).toHaveTextContent("평소 대화창으로 답해 주세요.");
+  });
+
+  it("받을 자료가 없어도 질문이 남았으면 요청 목록보다 위에 보여 준다", () => {
+    render(<PublicRevisionView {...base} briefPending={["하고 싶은 일은?"]} requests={[{ status: "pending", body: "문구 수정" }]} />);
+    expect(screen.queryByTestId("revision-intake-pending")).not.toBeInTheDocument();
+    const brief = screen.getByTestId("revision-brief-pending");
+    const requests = screen.getByRole("list", { name: "남기신 요청" });
+    expect(brief.compareDocumentPosition(requests) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("남은 질문이 비었거나 서버가 모르면(옛 서버) 그리지 않는다", () => {
+    const first = render(<PublicRevisionView {...base} intakePending={["참고 이미지"]} briefPending={[]} />);
+    expect(screen.queryByTestId("revision-brief-pending")).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("알려 주실 것");
+    first.unmount();
+    render(<PublicRevisionView {...base} />);
+    expect(screen.queryByTestId("revision-brief-pending")).not.toBeInTheDocument();
+  });
+
+  it("번호 목록도 받을 자료 목록과 같은 CSS 규칙을 쓴다(새 색·새 부품 없음)", () => {
+    const css = readFileSync(resolve(process.cwd(), "src/styles/theme.css"), "utf8");
+    expect(css).toMatch(/\.publicRevisionIntake :is\(ul, ol\) \{ margin: 2px 0 6px; padding-left: 18px;/);
+    expect(css).not.toMatch(/publicRevisionBrief/);
+  });
+});

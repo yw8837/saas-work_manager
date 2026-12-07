@@ -35,7 +35,7 @@ export function StartChecklist({
       <div className="sectionHeadingRow">
         <div>
           <h2 id="brief-title">착수 전 질문</h2>
-          <p className="sectionHint">{answered}/{questions.length} 답 받음 · 고객은 평소 대화창으로 답해요</p>
+          <p className="sectionHint">{answered}/{questions.length} 답 받음 · 안 받은 질문은 고객 링크에 보여요 · 고객은 평소 대화창으로 답해요</p>
         </div>
         {action}
       </div>

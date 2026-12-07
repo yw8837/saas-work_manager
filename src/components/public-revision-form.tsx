@@ -17,6 +17,7 @@ import {
   customerProgressOf,
   customerRequestsOf,
   customerStageFromProgress,
+  pendingBriefQuestionLabels,
   pendingIntakeLabels,
   type CustomerProgress,
 } from "@/lib/domain";
@@ -140,6 +141,7 @@ export function PublicRevisionForm({ token }: { token: string }) {
   const workerName = (hostedSummary ? hostedSummary.workerName : settings.publicWorkerName)?.trim().slice(0, 40) || undefined;
   const requests = hostedSummary ? hostedSummary.requests : customerRequestsOf(localJob!);
   const intakePending = hostedSummary ? hostedSummary.intakePending : pendingIntakeLabels(localJob!);
+  const briefPending = hostedSummary ? hostedSummary.briefPending : pendingBriefQuestionLabels(localJob!);
   // 옛 서버는 추가 작업을 알려 주지 않는다. 그때는 비워 두고 화면은 그 줄을 그리지 않는다.
   const addons = hostedSummary
     ? hostedSummary.addonsConfirmed === undefined
@@ -166,6 +168,7 @@ export function PublicRevisionForm({ token }: { token: string }) {
       packageName={packageName}
       revision={revision}
       intakePending={intakePending}
+      briefPending={briefPending}
       workerName={workerName}
       dueLabel={dueDate ? customerDueLabel(dueDate, localToday()) : undefined}
       stage={progress ? customerStageFromProgress(progress) : undefined}

@@ -311,6 +311,24 @@ export function pendingIntakeLabels(job: Pick<Job, "intakeItems">): string[] {
   return (job.intakeItems ?? []).filter((item) => !item.receivedAt).map((item) => item.label);
 }
 
+/**
+ * 고객 링크에 보여 줄, 아직 답을 받지 못한 착수 전 질문 글. 로컬·체험 모드용이다.
+ * 서버(get_workspace_revision_view의 brief_pending)와 같은 규칙: 순서대로 5개까지, 각 80자, 빈 글·글이 아닌 값은 건너뛴다. 메모는 담지 않는다.
+ */
+export function pendingBriefQuestionLabels(job: Pick<Job, "briefQuestions">): string[] {
+  const result: string[] = [];
+  for (const item of job.briefQuestions ?? []) {
+    // 서버와 같게: 답 받은 시각이 빈 글이 아닌 값이면(글이 아니어도) 답 받은 것으로 본다.
+    const answeredAt: unknown = item?.answeredAt;
+    if (!item || typeof item !== "object" || (answeredAt !== undefined && answeredAt !== null && answeredAt !== "") || typeof item.question !== "string") continue;
+    const question = item.question.trim().slice(0, BRIEF_QUESTION_MAX);
+    if (!question) continue;
+    result.push(question);
+    if (result.length === BRIEF_QUESTION_LIMIT) break;
+  }
+  return result;
+}
+
 export const BRIEF_QUESTION_LIMIT = 5;
 export const BRIEF_QUESTION_MAX = 80;
 export const BRIEF_NOTE_MAX = 300;

@@ -428,7 +428,7 @@ export function PackageManager() {
               </label>
               {/* 고객이 원하는 결과를 처음부터 말로 정리하기 어려워서, 업무 용어 없이 묻는 짧은 질문. 카톡 문구에 들어간다. */}
               <fieldset className="catalogFullField briefQuestionField" data-testid="package-brief-questions">
-                <legend>착수 전 질문 <small>칸 하나에 질문 하나 · 최대 {BRIEF_QUESTION_LIMIT}개 · 고객에게 보내는 카톡 문구에 들어가요</small></legend>
+                <legend>착수 전 질문 <small>칸 하나에 질문 하나 · 최대 {BRIEF_QUESTION_LIMIT}개 · 카톡 문구와 고객 링크에 보여요</small></legend>
                 <BriefQuestionRows
                   questions={selectedPackage.briefQuestions ?? []}
                   onChange={(briefQuestions) => setPackageDraft({ ...selectedPackage, briefQuestions })}

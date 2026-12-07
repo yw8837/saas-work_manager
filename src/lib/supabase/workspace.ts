@@ -35,6 +35,8 @@ export type PublicRevisionSummary = {
   /** 아래는 20261117120000 migration 뒤에만 채워진다. 확정된 추가 작업의 건수와 그로 늘어난 기간(일). 금액은 받지 않는다. */
   addonsConfirmed?: number;
   addonDays?: number;
+  /** 아래는 20261207120000 migration 뒤에만 채워진다. 착수 전 질문 중 아직 답을 받지 못한 것의 질문 글(최대 5개). 메모는 받지 않는다. */
+  briefPending?: string[];
 };
 
 /** 서버가 준 개수·일수: 열이 없으면(옛 서버) 비워 두고, 0 이상 정수가 아니면 0으로 본다. */
@@ -332,6 +334,7 @@ export async function getHostedPublicRevisionSummary(
       requests?: unknown;
       addons_confirmed?: unknown;
       addon_days?: unknown;
+      brief_pending?: unknown;
     }>(view.data);
     return row ? {
       jobKey: row.job_key,
@@ -356,6 +359,10 @@ export async function getHostedPublicRevisionSummary(
       requests: parseCustomerRequests(row.requests),
       addonsConfirmed: parseCount(row.addons_confirmed),
       addonDays: parseCount(row.addon_days),
+      // 이전 판 함수에는 이 열이 없다. 없으면 비워 두고 화면은 그 목록을 그리지 않는다.
+      briefPending: Array.isArray(row.brief_pending)
+        ? row.brief_pending.filter((question): question is string => typeof question === "string" && question.trim() !== "").slice(0, 5)
+        : undefined,
     } : null;
   }
   // 새 함수가 아직 없는 DB(migration 적용 전)에서는 기존 요약 함수로 되돌아간다.

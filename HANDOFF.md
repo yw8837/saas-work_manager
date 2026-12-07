@@ -12,6 +12,14 @@
 
 ## 지금 상태
 
+### 2026-12-07 Claude — 고객 링크에 착수 전 질문 보이기 1단계 (브랜치 `claude/link-brief-questions`, origin/main `4844749` 기준, 커밋·push·운영 DB 적용·배포 안 함)
+- 배경: 착수 전 질문이 제작자 화면·카톡 안내문에만 있고 고객 링크(`/r/[token]`)에는 없었다. 사업계획서 2R의 '정해진 질문지' 비교를 시작하려면 서비스에 있어야 한다. 설계 `docs/superpowers/specs/2026-12-07-link-brief-questions-design.md`(1단계 보여 주기 / 2단계 답 받기). 이번은 1단계만.
+- DB: migration `20261207120000_public_revision_brief_pending`. `get_workspace_revision_view` 반환 열 맨 끝에 `brief_pending text[]`만 더했고, 함수 본문 나머지는 `20261118120000`과 글자 그대로 같다(단위 시험이 대조). 답 받은 시각(`answeredAt`)이 없는 질문의 글만, 일감에 적힌 순서대로, 5개·각 80자, 빈 글·글이 아닌 값은 건너뛴다. `note`·`id`는 내보내지 않는다. 진행 중 일감(켜진 링크)에서만 채우고, 링크를 켠 채 완료한 일감·질문이 없는 옛 일감은 빈 배열이다(받을 자료 `intake_pending`은 완료 일감에도 계산되지만 완료 화면은 그리지 않는다). 시험 `supabase/tests/public_revision_brief_pending.sql`(PGlite, `node scripts/test-native-push-db.mjs`에 넣음). 권한 시험(`rpc_execution_surface.sql`)은 함수 시그니처가 같아 그대로다.
+- 앱: `PublicRevisionSummary.briefPending`(열이 없는 옛 DB·옛 요약 함수면 비워 둠 → 목록 안 그림). 로컬·체험 모드는 `pendingBriefQuestionLabels(job)`(engine.ts, 같은 규칙). 고객 화면은 받을 자료 상자 바로 아래에 같은 클래스(`publicRevisionNextStep publicRevisionIntake`)로 '알려 주실 것' 번호 목록(`ol`)과 "평소 대화창으로 답해 주세요. 답을 받으면 작업자가 이 목록에서 지워요."를 그린다. 비면 안 그리고 완료 화면에도 없다. 번호 목록에 받을 자료 목록과 같은 여백을 주려고 CSS `.publicRevisionIntake ul`을 `:is(ul, ol)`로 넓혔다(새 색·새 부품 없음). 체험(`/demo/r`) 예시 주문에는 질문이 없어 목록이 안 나온다(예시 데이터는 안 바꿈).
+- 안 바꾼 것: 고객 화면 단계 계산(`customer-stage.ts`, 질문이 남아도 '자료 받는 중'으로 묶지 않음 — 설계 결정, 2단계에서 다시 봄), 카톡 문구(`client-share.ts`).
+- 배포 순서: migration 먼저 → 앱. 옛 앱은 새 열을 무시하고, 새 앱은 옛 DB에서 목록을 안 그린다.
+- 확인: 로컬 모드 운영 빌드를 창 없는 브라우저(임시 시험, 지움)로 열어 `/r/demo-mora-revision`에서 받을 자료 바로 아래 '알려 주실 것' 3개(숫자 목록, 같은 배경·여백), 가로 넘침 없음, 콘솔 오류 0(데스크톱·휴대폰), `/demo/r`에는 목록 없음을 봤다. 로그인 모드(운영 DB)로는 안 봤다.
+
 ### 2026-11-26 Claude — 둘러보기(/try) 1단계에서 패키지를 누르면 바로 2단계로 (브랜치 `claude/try-package-advance`, origin/main `b929922` 기준, 배포 안 함)
 - 배경: 방문 기록(Clarity, 지난 30일)에서 한 번 이상 누른 한국 둘러보기 방문 52건의 사건 목록을 읽었다. 패키지를 골라 본 19건 가운데 15건이 '이 패키지로 일감 만들기'를 누르지 않고 고르기만 되풀이하다 나갔다.
 - 바꾼 것: 마우스·손가락으로 패키지 카드를 누르면(이미 골라진 것도) 고르면서 바로 2단계로 간다(`pickPackageByPointer`, 클릭 `detail` 1 이상일 때만). 키보드 화살표·스페이스(`detail` 0)는 예전처럼 고르기만 되고 버튼으로 넘어간다. 버튼은 그대로 둔다.
@@ -148,7 +156,7 @@
 ### 2026-11-02 MVP 무기 3개 고정 · 착수 전 질문 · 프로필 메뉴 (PR #27, 2026-11-02 main `e6b750f` 병합·09:26 운영 배포 Worker `22e58b24`)
 
 - 사용자 결정: MVP는 무기 3개(주문 30초 등록 / 시작 안내 한 방 / 수정 범위 정리)로 고정하고 나머지는 콜드메일 첫 결과 전까지 동결. 근거는 `PRODUCT.md` 'MVP 무기 3개'·'기능 상태'.
-- 착수 전 질문: 패키지마다 최대 5개(기본 3개 버튼). 일감에 복사되고, 작업자는 '답 받음' 체크·선택 메모만 한다. 아직 못 받은 자료·답 못 받은 질문은 '고객에게 보내기' 카톡 문구에 들어가고, 일감 화면에서 남은 것만 다시 보낼 문구를 복사할 수 있다. DB 변경 없음. 고객 링크에는 아직 질문을 안 보인다.
+- 착수 전 질문: 패키지마다 최대 5개(기본 3개 버튼). 일감에 복사되고, 작업자는 '답 받음' 체크·선택 메모만 한다. 아직 못 받은 자료·답 못 받은 질문은 '고객에게 보내기' 카톡 문구에 들어가고, 일감 화면에서 남은 것만 다시 보낼 문구를 복사할 수 있다. DB 변경 없음. 고객 링크에는 아직 질문을 안 보인다(당시 기준. 2026-12-07 브랜치 `claude/link-brief-questions`에서 답 안 받은 질문을 고객 링크에 '알려 주실 것'으로 보이게 했다 — 운영 DB 적용·배포 전, 위 '지금 상태' 2026-12-07 항목).
 - 프로필 메뉴: 상단바 계정 표시를 누르면 계정·요금제·설정·로그아웃(설정과 같은 signOut)이 보인다.
 - 역할 분담(사용자 2026-11-02): 서비스 개발·운영은 Claude, 서비스 밖 마케팅·홍보는 Codex. 운영 DB migration은 깨끗한 main에서 `npx --yes supabase db push --project-ref evhkpgxacpweelnmjmqh --skip-vault --dry-run --yes`로 대상 확인 뒤 `--dry-run`을 빼고 적용한다(`db reset`·`migration repair`·`--include-all` 금지).
 
@@ -338,6 +346,12 @@
 - 2026-09-30: 코드의 기본 운영 주소를 `https://ilgam.studioyeolmae.com`으로 바꿨다(링크 미리보기 등). DNS는 연결됨. 남은 일: ChatGPT Sites에 다시 배포, 새 주소 HTTPS·로그인 확인, Supabase Auth Site URL/Redirect URLs를 supabase/config.toml과 같게 맞추기.
 
 ## 다음 작업
+
+### 고객 링크 착수 전 질문 (2026-12-07 브랜치 `claude/link-brief-questions`, 설계 `docs/superpowers/specs/2026-12-07-link-brief-questions-design.md`)
+
+1. 1단계(보여 주기) 검토·커밋·PR·병합·배포는 사용자 승인 뒤. 순서는 migration `20261207120000` 먼저 → 앱 배포(반대여도 깨지지 않지만 그동안 질문이 안 보인다). 그 전에 `20261117120000`·`20261118120000`이 운영에 들어갔는지 먼저 확인한다(이 migration은 `20261118120000`의 함수를 바탕으로 다시 만든다).
+2. 배포 뒤 시험 계정으로 질문이 있는 일감의 고객 링크를 열어 받을 자료 아래 '알려 주실 것' 목록, '답 받음'을 누르면 빠지는 것, 메모가 안 보이는 것, 완료 화면에 안 나오는 것을 실제로 확인한다.
+3. 다음 작업은 2단계(답 받기): 고객이 링크에서 질문마다 글로 답하고(500자), 새 RPC가 `customerAnswer`·`customerAnsweredAt`·`answeredAt`을 적는다. 남용 방지는 수정 요청과 같은 간격·횟수 제한, 원장 테이블에는 넣지 않음, 제작자 저장 충돌 판정(`isPublicRevisionAppendOnly`)에 '고객 답이 붙었을 뿐' 추가, 제작자 화면에 고객 답·'새 답' 표시, 카톡 안내문에 "링크에서 바로 답하실 수 있어요" 한 줄. 고객 화면 단계 계산(`customer-stage`)에 질문을 넣을지도 이때 다시 본다.
 
 ### 직접 적은 요청 고객 화면 배포 (2026-11-18 브랜치 `claude/manual-requests-customer-view`)
 

@@ -192,6 +192,81 @@ describe("직접 적은 요청 migration(20261118120000)", () => {
   });
 });
 
+// 2026-12-07: 고객 링크에 아직 답을 받지 않은 착수 전 질문을 보인다(1단계, 보여 주기만). 작업자 메모(note)·질문 id는 내보내지 않는다.
+describe("착수 전 질문 migration(20261207120000)", () => {
+  const read = (name: string) => readFileSync(resolve(process.cwd(), "supabase/migrations", name), "utf8").replace(/\r\n/g, "\n");
+  const briefSql = read("20261207120000_public_revision_brief_pending.sql");
+  const previousSql = read("20261118120000_public_revision_manual_requests.sql");
+  const viewSql = briefSql.slice(briefSql.indexOf("create function public.get_workspace_revision_view"));
+  const row = { job_key: "job_1", title: "랜딩", package_name: "기본", included: 3, used: 1, remaining: 2, due_date: null, tasks_total: 4, tasks_done: 1, has_open_revision: true, worker_name: null };
+
+  it("반환 열은 직전 판 맨 끝에 brief_pending text[] 하나만 더하고, 좁은 권한·고정 search_path·토큰 검증을 지킨다", () => {
+    const columnsOf = (sql: string) => /returns table\(([\s\S]*?)\)\s*language/.exec(sql)?.[1].replace(/\s+/g, " ").trim();
+    expect(columnsOf(previousSql)).toBeDefined();
+    expect(columnsOf(briefSql)).toBe(`${columnsOf(previousSql)}, brief_pending text[]`);
+    expect(briefSql).toContain("drop function if exists public.get_workspace_revision_view(text);");
+    expect(viewSql).toContain("security definer");
+    expect(viewSql).toContain("set search_path = ''");
+    expect(briefSql).toContain("revoke all on function public.get_workspace_revision_view(text) from public");
+    expect(briefSql).toContain("grant execute on function public.get_workspace_revision_view(text) to anon, authenticated, service_role");
+    expect(briefSql.trimEnd().endsWith("notify pgrst, 'reload schema';")).toBe(true);
+  });
+
+  it("직전 판 함수 본문(다른 열 계산)은 한 글자도 바꾸지 않고 그 뒤에 brief_pending 계산만 붙인다", () => {
+    const bodyOf = (sql: string) => {
+      const start = sql.indexOf("language plpgsql");
+      const end = sql.indexOf("~ '^[0-9]{1,4}$')", start) + "~ '^[0-9]{1,4}$')".length;
+      return sql.slice(start, end);
+    };
+    expect(bodyOf(previousSql).length).toBeGreaterThan(1000);
+    expect(bodyOf(briefSql)).toBe(bodyOf(previousSql));
+  });
+
+  it("진행 중 일감에서만, 답 안 받은 질문 글만 순서대로 5개·80자로 내보내고 메모·id는 없다", () => {
+    const brief = viewSql.slice(viewSql.indexOf("~ '^[0-9]{1,4}$')"));
+    expect(brief).toContain("when v_status = 'active'");
+    expect(brief).toContain("jsonb_typeof(v_job -> 'briefQuestions') = 'array'");
+    expect(brief).toContain("jsonb_typeof(item -> 'question') = 'string'");
+    expect(brief).toContain("coalesce(item ->> 'answeredAt', '') = ''");
+    expect(brief).toContain("left(btrim(item ->> 'question'), 80)");
+    expect(brief).toContain("order by position");
+    expect(brief).toContain("limit 5");
+    expect(brief).toContain("'{}'::text[]");
+    expect(viewSql).not.toMatch(/'note'|item ->> 'id'|item -> 'id'/);
+  });
+
+  it("서버가 준 남은 질문을 읽고, 빈 글·글이 아닌 값은 버리고 5개까지만 둔다", async () => {
+    const { client } = clientWith({
+      get_workspace_revision_view: {
+        data: [{ ...row, intake_pending: [], brief_pending: ["하고 싶은 일은?", "", 3, "  ", null, "둘", "셋", "넷", "다섯", "여섯"] }],
+        error: null,
+      },
+    });
+    const summary = await getHostedPublicRevisionSummary(client, token);
+    expect(summary?.briefPending).toEqual(["하고 싶은 일은?", "둘", "셋", "넷", "다섯"]);
+  });
+
+  it("옛 서버(열 없음)·옛 요약 함수로 되돌아간 경우에는 남은 질문을 비워 둔다(화면은 그리지 않음)", async () => {
+    const old = clientWith({ get_workspace_revision_view: { data: [{ ...row, intake_pending: ["참고 이미지"] }], error: null } });
+    const oldSummary = await getHostedPublicRevisionSummary(old.client, token);
+    expect(oldSummary?.intakePending).toEqual(["참고 이미지"]);
+    expect(oldSummary?.briefPending).toBeUndefined();
+
+    const fallback = clientWith({
+      get_workspace_revision_view: { data: null, error: { code: "PGRST202", message: "Could not find the function" } },
+      get_workspace_revision_summary: {
+        data: [{ job_key: "job_1", title: "랜딩", package_name: "기본", included: 3, used: 1, remaining: 2 }],
+        error: null,
+      },
+    });
+    const fallbackSummary = await getHostedPublicRevisionSummary(fallback.client, token);
+    expect(fallbackSummary?.briefPending).toBeUndefined();
+
+    const odd = clientWith({ get_workspace_revision_view: { data: [{ ...row, brief_pending: "질문" }], error: null } });
+    expect((await getHostedPublicRevisionSummary(odd.client, token))?.briefPending).toBeUndefined();
+  });
+});
+
 describe("수정 완료 때 차감 migration(20261101140000)", () => {
   const pendingSql = readFileSync(
     resolve(process.cwd(), "supabase/migrations/20261101140000_revision_pending_and_intake.sql"),

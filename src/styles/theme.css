@@ -1709,7 +1709,7 @@ p.clarityNotice a { display: inline; min-height: 0; color: var(--ink-soft); text
 .publicRevisionNextStep strong { display: block; margin-bottom: 4px; color: var(--ink); font-size: 13px; }
 .publicRevisionNextStep p { margin: 0; color: var(--ink-soft); font-size: 14px; line-height: 1.6; word-break: keep-all; }
 .publicRevisionIntake { border-color: var(--amber); background: var(--amber-soft); }
-.publicRevisionIntake ul { margin: 2px 0 6px; padding-left: 18px; color: var(--ink); font-size: 14px; line-height: 1.6; }
+.publicRevisionIntake :is(ul, ol) { margin: 2px 0 6px; padding-left: 18px; color: var(--ink); font-size: 14px; line-height: 1.6; }
 .publicRevisionEmpty .publicRevisionHeader { justify-content: center; padding-bottom: 8px; border-bottom: 0; }
 .publicRevisionEmptyIcon { display: grid; place-items: center; width: 52px; height: 52px; margin: 12px auto 0; color: var(--muted); background: var(--canvas); border-radius: 50%; }
 .publicRevisionAbout { margin: 0; font-size: 13px; }
