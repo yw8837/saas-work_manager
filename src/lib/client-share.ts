@@ -14,14 +14,18 @@ export function greetingFor(clientLabel: string): string {
 /**
  * 아직 받지 못한 자료와 아직 답을 받지 못한 착수 전 질문을 카톡에 붙일 줄로 만든다.
  * 고객이 링크를 열지 않아도 평소 대화창에서 바로 답할 수 있게, 링크가 아니라 문구 안에 넣는다.
+ * `answerInLink`면(고객 링크가 같은 문구에 함께 갈 때만) 질문 목록 바로 뒤에 링크에서도 답할 수 있다는 한 줄을 붙인다.
  */
-export function startChecklistLines(input: { pendingIntake?: string[]; pendingQuestions?: string[] }): string[] {
+export function startChecklistLines(input: { pendingIntake?: string[]; pendingQuestions?: string[]; answerInLink?: boolean }): string[] {
   const intake = input.pendingIntake ?? [];
   const questions = input.pendingQuestions ?? [];
   if (intake.length === 0 && questions.length === 0) return [];
   const lines = ["작업을 시작하기 전에 아래 내용만 이 대화로 보내 주세요. 모르는 건 '모름'이라고 적어 주셔도 괜찮아요."];
   if (intake.length > 0) lines.push("[보내 주실 자료]", ...intake.map((label) => `- ${label}`));
-  if (questions.length > 0) lines.push("[알려 주실 것]", ...questions.map((question, index) => `${index + 1}. ${question}`));
+  if (questions.length > 0) {
+    lines.push("[알려 주실 것]", ...questions.map((question, index) => `${index + 1}. ${question}`));
+    if (input.answerInLink) lines.push("알려 주실 것은 아래 링크에서 바로 답하셔도 돼요.");
+  }
   return lines;
 }
 
@@ -51,6 +55,8 @@ export function clientShareMessage(input: {
   link: string | null;
   pendingIntake?: string[];
   pendingQuestions?: string[];
+  /** 이 브라우저 저장 모드: 링크가 이 브라우저에서만 열려 고객이 링크에서 답할 수 없다. 그 안내 줄을 넣지 않는다. */
+  localOnly?: boolean;
 }): string {
   const greeting = greetingFor(input.clientLabel);
   const title = input.title.trim();
@@ -65,7 +71,8 @@ export function clientShareMessage(input: {
       : `포함된 수정 ${input.included}회를 모두 써서, 새 요청은 추가 작업으로 따로 말씀드릴게요.`;
   return [
     greeting,
-    ...startChecklistLines(input),
+    // 고객 링크가 함께 가면 질문에 링크에서 바로 답할 수 있다고 알린다(2026-12-08, 2단계). 이 브라우저 저장 모드는 빼고.
+    ...startChecklistLines({ ...input, answerInLink: Boolean(link) && !input.localOnly }),
     ...(due ? [`${title ? `${title} ` : ""}작업은 ${due} 완성 예정이에요.`] : []),
     // 링크는 설명 바로 다음 줄에 둔다("아래 링크"가 가리키는 곳이 바로 보이게).
     // 링크 다음 줄: 링크는 일감마다 하나라 다시 받을 필요가 없고, 대화창으로 말해도 같은 기록에 남는다(작업자의 '요청 직접 적기').

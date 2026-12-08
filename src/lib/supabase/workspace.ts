@@ -1,7 +1,15 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { normalizeAppState, type AppState } from "@/lib/store";
-import { customerRequestChannelOf, type CustomerRequest, type Job, type RevisionUsage } from "@/lib/domain";
+import {
+  customerRequestChannelOf,
+  type BriefAnswerInput,
+  type BriefAnswerResult,
+  type BriefQuestion,
+  type CustomerRequest,
+  type Job,
+  type RevisionUsage,
+} from "@/lib/domain";
 
 export type HostedWorkspaceDocument = {
   state: AppState;
@@ -225,9 +233,63 @@ export function prepareStateForHosted(state: AppState): AppState {
 }
 
 /**
+ * `base` 질문이 이미 알고 있는 고객 답 시각: 지금 있는 답의 customerAnsweredAt과 '답 지우기'로 지운 답의 clearedCustomerAnsweredAt 가운데 늦은 것.
+ * 시각은 앱의 toISOString 모양이라 글자 비교가 곧 시각 비교다.
+ */
+function knownCustomerAnswerAt(base: unknown): string | undefined {
+  if (!isRecord(base)) return undefined;
+  const stamps = [base.customerAnsweredAt, base.clearedCustomerAnsweredAt].filter((value): value is string => typeof value === "string");
+  return stamps.length ? stamps.reduce((latest, value) => (value > latest ? value : latest)) : undefined;
+}
+
+/**
+ * `candidate` 질문에 `base`보다 새로운 고객 링크 답이 있는지. 고객 답 칸은 서버 함수(submit_workspace_brief_answers)만 쓰므로
+ * 답한 시각이 `base`가 아는 시각(지금 답·지운 답)보다 늦으면 새 답이다. 같은 시각이면 새 답이 아니다:
+ * 제작자가 푼 '답 받음'이나 '답 지우기'로 지운 답을 서버에 남은 같은 답으로 되살리지 않는다.
+ */
+export function hasNewerCustomerAnswer(candidate: unknown, base: unknown): boolean {
+  if (!isRecord(candidate) || typeof candidate.customerAnswer !== "string" || typeof candidate.customerAnsweredAt !== "string") return false;
+  const baseAt = knownCustomerAnswerAt(base);
+  return baseAt === undefined || candidate.customerAnsweredAt > baseAt;
+}
+
+/**
+ * `source` 질문의 고객 답 세 칸(customerAnswer·customerAnsweredAt·answeredAt)을 `target` 질문에 옮긴다. 나머지(메모 등)는 `target` 것.
+ * `source`에 '답 받음' 시각이 없으면(다른 기기가 풂) `target`의 '답 받음'은 그대로 둔다(이 기기 체크를 지우지 않는다).
+ */
+export function withCustomerAnswerFrom(target: Record<string, unknown>, source: Record<string, unknown>): Record<string, unknown> {
+  const rest = { ...target };
+  delete rest.customerAnswer;
+  delete rest.customerAnsweredAt;
+  if (source.answeredAt !== undefined) delete rest.answeredAt;
+  return {
+    ...rest,
+    ...(source.customerAnswer !== undefined ? { customerAnswer: source.customerAnswer } : {}),
+    ...(source.customerAnsweredAt !== undefined ? { customerAnsweredAt: source.customerAnsweredAt } : {}),
+    ...(source.answeredAt !== undefined ? { answeredAt: source.answeredAt } : {}),
+  };
+}
+
+/** 서버본에만 있는 새 고객 답을 이 기기 질문 목록에 얹는다. 바뀐 게 없으면 같은 배열을 돌려준다. */
+function withRemoteCustomerAnswers(local: BriefQuestion[] | undefined, remote: BriefQuestion[] | undefined): BriefQuestion[] | undefined {
+  if (!local || !remote) return local;
+  const remoteById = new Map(remote.map((question) => [question.id, question]));
+  let changed = false;
+  const next = local.map((question) => {
+    const remoteQuestion = remoteById.get(question.id);
+    if (!remoteQuestion || !hasNewerCustomerAnswer(remoteQuestion, question)) return question;
+    changed = true;
+    return withCustomerAnswerFrom({ ...question }, { ...remoteQuestion }) as unknown as BriefQuestion;
+  });
+  return changed ? next : local;
+}
+
+/**
  * A public portal update may race with an owner's local edit. We only merge
  * immutable public revision evidence automatically; unrelated cross-device
  * edits remain a visible conflict instead of being silently overwritten.
+ * 2026-12-08: 고객이 링크에서 보낸 착수 전 질문 답도 같은 방식으로 얹는다. 서버본 답이 이 기기 것보다 새것일 때만 그 질문의
+ * 고객 답 세 칸을 서버 것으로 바꾸고, 메모 등 나머지는 이 기기 것을 둔다(같은 답이면 제작자가 푼 '답 받음'을 되살리지 않는다).
  */
 export function mergeRemoteRevisionEvidence(local: AppState, remote: AppState): AppState {
   const remoteJobs = new Map(remote.jobs.map((job) => [job.id, job]));
@@ -239,9 +301,15 @@ export function mergeRemoteRevisionEvidence(local: AppState, remote: AppState): 
       if (!remoteJob) return job;
       const localIds = new Set(job.revisions.map((revision) => revision.id));
       const appended = remoteJob.revisions.filter((revision) => !localIds.has(revision.id));
-      return appended.length
-        ? { ...job, revisions: [...job.revisions, ...appended], updatedAt: remoteJob.updatedAt }
-        : job;
+      const briefQuestions = withRemoteCustomerAnswers(job.briefQuestions, remoteJob.briefQuestions);
+      if (!appended.length && briefQuestions === job.briefQuestions) return job;
+      return {
+        ...job,
+        ...(appended.length ? { revisions: [...job.revisions, ...appended] } : {}),
+        ...(briefQuestions !== job.briefQuestions ? { briefQuestions } : {}),
+        // 두 쪽 가운데 늦은 시각(이 기기 편집이 서버의 고객 답보다 늦을 수 있다).
+        updatedAt: job.updatedAt > remoteJob.updatedAt ? job.updatedAt : remoteJob.updatedAt,
+      };
     }),
   };
 }
@@ -426,4 +494,43 @@ export async function submitHostedPublicRevision(
     submittedAt: row.submitted_at,
     remaining: Number(row.remaining),
   };
+}
+
+/**
+ * 함수가 아직 없는 DB에서 PostgREST(PGRST202)나 Postgres(42883)가 돌려주는 오류인지.
+ * 42883은 함수 안에서 다른 함수가 없을 때도 나므로, 오류 문구에 이 함수 이름이 있을 때만 '없는 함수'로 본다.
+ */
+function isMissingFunctionError(error: { code?: string; message?: string }): boolean {
+  if (error.code === "PGRST202") return true;
+  return error.code === "42883" && (error.message ?? "").includes("submit_workspace_brief_answers");
+}
+
+/**
+ * 고객이 링크에서 착수 전 질문에 답한다(submit_workspace_brief_answers). 질문은 고객 화면에 보인 글로 보낸다.
+ * 못 찾은 질문은 서버가 건너뛰므로 적은 개수가 보낸 개수보다 적을 수 있다(0도 오류 아님).
+ */
+export async function submitHostedBriefAnswers(
+  client: SupabaseClient,
+  input: { token: string; answers: BriefAnswerInput[]; idempotencyKey?: string },
+): Promise<BriefAnswerResult> {
+  const { data, error } = await client.rpc("submit_workspace_brief_answers", {
+    p_token: input.token,
+    p_answers: input.answers,
+    p_idempotency_key: input.idempotencyKey ?? crypto.randomUUID(),
+  });
+
+  if (error) {
+    if (isMissingFunctionError(error)) return { status: "unsupported" };
+    if (error.message.includes("rate_limited")) {
+      throw new Error("요청이 너무 빨라요. 잠시 뒤 다시 시도해주세요.");
+    }
+    if (error.message.includes("invalid_brief_answers")) {
+      throw new Error("답은 질문마다 500자까지 적어 주세요.");
+    }
+    throw new Error("답을 보내지 못했어요. 링크 상태를 확인하고 다시 보내 주세요.");
+  }
+
+  const row = firstRow<{ answered: number; submitted_at: string }>(data);
+  if (!row) throw new Error("답을 보낸 결과가 비어 있어요. 다시 보내 주세요.");
+  return { status: "ok", answered: Number(row.answered) || 0 };
 }

@@ -11,6 +11,7 @@ vi.mock("./workspace-provider", async () => {
 
 const summaryMock = vi.fn();
 const submitMock = vi.fn();
+const answerMock = vi.fn();
 // 운영 빌드에 공개 링크 설정이 빠진 경우를 흉내 내려면 브라우저 클라이언트를 없앨 수 있어야 한다.
 const supabase = vi.hoisted(() => ({ client: {} as object | null }));
 
@@ -22,13 +23,14 @@ vi.mock("@/lib/supabase", async () => {
     getSupabaseBrowserClient: () => supabase.client,
     getHostedPublicRevisionSummary: (...args: unknown[]) => summaryMock(...args),
     submitHostedPublicRevision: (...args: unknown[]) => submitMock(...args),
+    submitHostedBriefAnswers: (...args: unknown[]) => answerMock(...args),
   };
 });
 
 const base = { jobKey: "job_1", title: "랜딩", packageName: "기본", included: 3, dueDate: undefined, tasksTotal: 4, tasksDone: 1, hasOpenRevision: true, workerName: undefined, intakePending: [] };
 
 describe("PublicRevisionForm 운영 모드", () => {
-  beforeEach(() => { supabase.client = {}; summaryMock.mockReset(); submitMock.mockReset(); });
+  beforeEach(() => { supabase.client = {}; summaryMock.mockReset(); submitMock.mockReset(); answerMock.mockReset(); });
 
   it("공개 링크 설정이 빠졌으면 고객에게 개발 말 없이 링크를 다시 받으라고 알린다", async () => {
     supabase.client = null;
@@ -238,5 +240,98 @@ describe("PublicRevisionForm 운영 모드", () => {
     expect(screen.getByTestId("revision-remaining")).toHaveTextContent("2");
     expect(screen.getByText("전체 3회 중 1회 사용")).toBeInTheDocument();
     expect(screen.getByTestId("revision-pending")).toHaveTextContent("확인 대기 1건");
+  });
+
+  // 2026-12-08: 고객 링크에서 착수 전 질문에 바로 답하기(2단계).
+  it("답을 보내면 서버 함수에 질문 글과 답을 넘기고, 보낸 질문은 바로 목록에서 빼고 서버 요약으로 다시 맞춘다", async () => {
+    vi.mocked(useWorkspace).mockReturnValue({ jobs: [], settings: {}, hydrated: true, recordPublicRevision: vi.fn() } as unknown as ReturnType<typeof useWorkspace>);
+    summaryMock.mockResolvedValueOnce({ ...base, used: 0, remaining: 3, pending: 0, requests: [], briefPending: ["하고 싶은 일은?", "참고 예시는?"] });
+    summaryMock.mockResolvedValueOnce({ ...base, used: 0, remaining: 3, pending: 0, requests: [], briefPending: ["참고 예시는?"] });
+    answerMock.mockResolvedValueOnce({ status: "ok", answered: 1 });
+
+    render(<PublicRevisionForm token={"a".repeat(43)} />);
+    fireEvent.change(await screen.findByLabelText("하고 싶은 일은?"), { target: { value: " 예약 받기 " } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("답을 보냈어요. 작업자가 확인해요."));
+    expect(answerMock).toHaveBeenCalledWith({}, expect.objectContaining({
+      token: "a".repeat(43),
+      answers: [{ question: "하고 싶은 일은?", answer: "예약 받기" }],
+      idempotencyKey: expect.any(String),
+    }));
+    expect(screen.queryByLabelText("하고 싶은 일은?")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("참고 예시는?")).toBeInTheDocument();
+    await waitFor(() => expect(summaryMock).toHaveBeenCalledTimes(2));
+  });
+
+  it("일부만 적혔으면 어느 질문이 적혔는지 모르므로 목록을 미리 빼지 않고 서버 요약을 기다린다", async () => {
+    vi.mocked(useWorkspace).mockReturnValue({ jobs: [], settings: {}, hydrated: true, recordPublicRevision: vi.fn() } as unknown as ReturnType<typeof useWorkspace>);
+    summaryMock.mockResolvedValueOnce({ ...base, used: 0, remaining: 3, pending: 0, requests: [], briefPending: ["하고 싶은 일은?", "참고 예시는?"] });
+    let refresh: (value: unknown) => void = () => {};
+    summaryMock.mockReturnValueOnce(new Promise((resolve) => { refresh = resolve; }));
+    answerMock.mockResolvedValueOnce({ status: "ok", answered: 1 });
+
+    render(<PublicRevisionForm token={"a".repeat(43)} />);
+    fireEvent.change(await screen.findByLabelText("하고 싶은 일은?"), { target: { value: "예약 받기" } });
+    fireEvent.change(screen.getByLabelText("참고 예시는?"), { target: { value: "없음" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("보낸 답 2개 중 1개만 전달됐어요.");
+    expect(screen.getByLabelText("하고 싶은 일은?")).toHaveValue("예약 받기");
+    expect(screen.getByLabelText("참고 예시는?")).toHaveValue("없음");
+    // 서버 요약이 오면 적힌 질문만 빠진다.
+    refresh({ ...base, used: 0, remaining: 3, pending: 0, requests: [], briefPending: ["참고 예시는?"] });
+    await waitFor(() => expect(screen.queryByLabelText("하고 싶은 일은?")).not.toBeInTheDocument());
+    expect(screen.getByLabelText("참고 예시는?")).toHaveValue("없음");
+  });
+
+  it("보내기가 실패한 뒤 같은 답을 다시 보내면 같은 중복 방지 키를 쓴다", async () => {
+    vi.mocked(useWorkspace).mockReturnValue({ jobs: [], settings: {}, hydrated: true, recordPublicRevision: vi.fn() } as unknown as ReturnType<typeof useWorkspace>);
+    summaryMock.mockResolvedValue({ ...base, used: 0, remaining: 3, pending: 0, requests: [], briefPending: ["하고 싶은 일은?"] });
+    answerMock.mockRejectedValueOnce(new Error("답을 보내지 못했어요. 링크 상태를 확인하고 다시 보내 주세요."));
+    answerMock.mockResolvedValueOnce({ status: "ok", answered: 1 });
+
+    render(<PublicRevisionForm token={"a".repeat(43)} />);
+    fireEvent.change(await screen.findByLabelText("하고 싶은 일은?"), { target: { value: "예약 받기" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("답을 보내지 못했어요.");
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+    await waitFor(() => expect(answerMock).toHaveBeenCalledTimes(2));
+    expect(answerMock.mock.calls[1][1].idempotencyKey).toBe(answerMock.mock.calls[0][1].idempotencyKey);
+  });
+
+  // 서버는 같은 키·같은 질문에 답만 바뀐 요청을 처음 결과로 돌려주고 다시 적지 않는다(요청 해시가 질문 글로만 만들어짐).
+  // 그래서 답을 고쳤으면 반드시 새 키로 보내야 고친 답이 적힌다.
+  it("보내기가 실패한 뒤 답을 고쳐 다시 보내면 새 중복 방지 키를 쓴다", async () => {
+    vi.mocked(useWorkspace).mockReturnValue({ jobs: [], settings: {}, hydrated: true, recordPublicRevision: vi.fn() } as unknown as ReturnType<typeof useWorkspace>);
+    summaryMock.mockResolvedValue({ ...base, used: 0, remaining: 3, pending: 0, requests: [], briefPending: ["하고 싶은 일은?"] });
+    answerMock.mockRejectedValueOnce(new Error("답을 보내지 못했어요. 링크 상태를 확인하고 다시 보내 주세요."));
+    answerMock.mockResolvedValueOnce({ status: "ok", answered: 1 });
+
+    render(<PublicRevisionForm token={"a".repeat(43)} />);
+    fireEvent.change(await screen.findByLabelText("하고 싶은 일은?"), { target: { value: "예약 받기" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("답을 보내지 못했어요.");
+    fireEvent.change(screen.getByLabelText("하고 싶은 일은?"), { target: { value: "예약과 소개" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+    await waitFor(() => expect(answerMock).toHaveBeenCalledTimes(2));
+    expect(answerMock.mock.calls[1][1].answers).toEqual([{ question: "하고 싶은 일은?", answer: "예약과 소개" }]);
+    expect(answerMock.mock.calls[1][1].idempotencyKey).not.toBe(answerMock.mock.calls[0][1].idempotencyKey);
+  });
+
+  it("DB에 답 받기 함수가 아직 없으면 보내기를 거두고, 쓴 답을 읽기 전용으로 보여 주며 대화창으로 보내 달라고 한다", async () => {
+    vi.mocked(useWorkspace).mockReturnValue({ jobs: [], settings: {}, hydrated: true, recordPublicRevision: vi.fn() } as unknown as ReturnType<typeof useWorkspace>);
+    summaryMock.mockResolvedValue({ ...base, used: 0, remaining: 3, pending: 0, requests: [], briefPending: ["하고 싶은 일은?"] });
+    answerMock.mockResolvedValueOnce({ status: "unsupported" });
+
+    render(<PublicRevisionForm token={"a".repeat(43)} />);
+    fireEvent.change(await screen.findByLabelText("하고 싶은 일은?"), { target: { value: "예약 받기" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+
+    await waitFor(() => expect(screen.getByTestId("revision-brief-pending")).toHaveTextContent("쓰신 답을 복사해 평소 대화창으로 보내 주세요."));
+    expect(screen.queryByRole("button", { name: "답 보내기" })).not.toBeInTheDocument();
+    const written = within(screen.getByTestId("revision-brief-pending")).getByLabelText("하고 싶은 일은?");
+    expect(written).toHaveValue("예약 받기");
+    expect(written).toHaveAttribute("readOnly");
   });
 });

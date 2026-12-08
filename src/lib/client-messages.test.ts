@@ -278,6 +278,9 @@ describe("고객에게 보낼 말 — 문구", () => {
     expect(message).toContain("[보내 주실 자료]\n- 로고 파일");
     const lines = message.split("\n");
     expect(lines[lines.indexOf(LINK) - 1]).toBe("수정 요청은 아래 링크에 한 번에 남겨 주세요. 로그인 없이 열려요.");
+    // 이 브라우저 저장 모드: 링크는 이 브라우저에서만 열려 고객이 링크에서 답할 수 없으니 그 줄을 넣지 않는다.
+    expect(message).toContain("알려 주실 것은 아래 링크에서 바로 답하셔도 돼요.");
+    expect(situationMessage("start", { job, link: LINK, localOnly: true })).not.toContain("링크에서 바로 답하셔도");
     expect(situationMessage("remaining", { job: baseJob(), link: LINK })).toBe(
       "안녕하세요, 카페 모라님.\n작업을 시작하기 전에 아래 내용만 이 대화로 보내 주세요. 모르는 건 '모름'이라고 적어 주셔도 괜찮아요.\n[보내 주실 자료]\n- 로고 파일\n[알려 주실 것]\n1. 가장 하고 싶은 일은 무엇인가요?",
     );

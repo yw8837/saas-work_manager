@@ -26,12 +26,26 @@ describe("beta terms responsibility boundary", () => {
     ]);
   });
 
-  it("수집 항목이 바뀌면 새 버전으로 올려 기존 계정도 다시 동의하게 한다(방문 기록 도구 항목, 2026-11-13)", () => {
-    expect(POLICY_PUBLICATION_MANIFEST.documents.terms.version).toBe("2026-11-13-beta.6");
-    expect(POLICY_PUBLICATION_MANIFEST.documents.privacy.version).toBe("2026-11-13-beta.6");
-    expect(POLICY_PUBLICATION_MANIFEST.effectiveDate).toBe("2026-11-13");
-    expect(POLICY_PUBLICATION_MANIFEST.effectiveDateLabel).toBe("2026년 11월 13일");
+  it("수집 항목이 바뀌면 새 버전으로 올려 기존 계정도 다시 동의하게 한다(착수 전 질문 답 항목, 2026-12-08)", () => {
+    expect(POLICY_PUBLICATION_MANIFEST.documents.terms.version).toBe("2026-12-08-beta.7");
+    expect(POLICY_PUBLICATION_MANIFEST.documents.privacy.version).toBe("2026-12-08-beta.7");
+    expect(POLICY_PUBLICATION_MANIFEST.effectiveDate).toBe("2026-12-08");
+    expect(POLICY_PUBLICATION_MANIFEST.effectiveDateLabel).toBe("2026년 12월 8일");
     expect(POLICY_PUBLICATION_MANIFEST.finalized).toBe(false);
+  });
+
+  it("착수 전 질문에 고객이 링크에서 남긴 답: 처리 항목·보유 기간·민감 정보 주의·고객 안내 대상에 적는다", () => {
+    const privacy = POLICY_PUBLICATION_MANIFEST.documents.privacy;
+    const purposes = privacy.sections[0].blocks.find((block) => block.type === "table");
+    const row = purposes && purposes.type === "table" ? purposes.rows.find((item) => item[0].includes("착수 전 질문 답")) : undefined;
+    expect(row?.[0]).toBe("고객 수정 요청·착수 전 질문 답");
+    expect(row?.[1]).toContain("착수 전 질문에 고객이 남긴 답과 답한 시각");
+    expect(row?.[2]).toBe("사용자가 발급한 공개 링크");
+    const retention = JSON.stringify(privacy.sections.find((item) => item.heading.includes("보유")));
+    expect(retention).toContain("고객 수정 요청·착수 전 질문 답: 연결된 일감 또는 계정이 삭제될 때까지(질문 답은 사용자가 지우면 그때 삭제)");
+    const terms = JSON.stringify(POLICY_PUBLICATION_MANIFEST.documents.terms);
+    expect(terms).toContain("작업명·메모·수정 요청·착수 전 질문과 그 답에 입력하지 마세요");
+    expect(terms).toContain("요청 내용, 착수 전 질문에 남긴 답과 표시명이 서비스에 저장된다는 점을 안내해야 합니다");
   });
 
   it("개인정보처리방침의 호스팅 처리자는 실제 호스팅인 Cloudflare다(2026-11-01 전환)", () => {
@@ -53,7 +67,7 @@ describe("beta terms responsibility boundary", () => {
 
   it("다시 동의 화면의 바뀐 점 안내는 지금 버전 것이다", () => {
     expect(POLICY_CHANGE_NOTICE.version).toBe(POLICY_PUBLICATION_MANIFEST.documents.terms.version);
-    expect(POLICY_CHANGE_NOTICE.summary).toBe("메인·둘러보기 화면에서 쓰는 방문 기록 도구(Microsoft Clarity) 항목 추가");
+    expect(POLICY_CHANGE_NOTICE.summary).toBe("고객이 링크에서 착수 전 질문에 남긴 답을 저장하는 항목 추가");
   });
 
   it("방문 기록 도구(Microsoft Clarity): 쓰는 화면·항목·목적·처리자·국외 처리·보관 기간·거부 방법을 적는다", () => {

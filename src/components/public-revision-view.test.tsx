@@ -212,7 +212,8 @@ describe("고객 링크 화면", () => {
     const details = notice.querySelector("details");
     expect(details).not.toBeNull();
     expect(details).not.toHaveAttribute("open");
-    expect(details).toHaveTextContent("이름·담당자명(선택), 수정 요청 원문과 접수 시각을 요청 전달·처리 기록 목적으로 저장하며");
+    // 2026-12-08: 착수 전 질문에 링크에서 남긴 답도 저장하므로 사실대로 적는다(방침 beta.7과 같은 항목).
+    expect(details).toHaveTextContent("이름·담당자명(선택), 수정 요청 원문과 접수 시각, 착수 전 질문에 남긴 답과 답한 시각을 요청 전달·처리 기록 목적으로 저장하며");
     expect(details).toHaveTextContent("민감한 내용은 적지 마세요.");
     expect(screen.getByRole("link", { name: "개인정보처리방침" })).toHaveAttribute("href", "/privacy");
     expect(details?.contains(screen.getByRole("link", { name: "개인정보처리방침" }))).toBe(false);
@@ -434,5 +435,196 @@ describe("고객 링크 화면: 알려 주실 것(착수 전 질문)", () => {
     const css = readFileSync(resolve(process.cwd(), "src/styles/theme.css"), "utf8");
     expect(css).toMatch(/\.publicRevisionIntake :is\(ul, ol\) \{ margin: 2px 0 6px; padding-left: 18px;/);
     expect(css).not.toMatch(/publicRevisionBrief/);
+  });
+});
+
+// 2026-12-08: 고객 링크에서 착수 전 질문에 바로 답하기(2단계).
+describe("고객 링크 화면: 알려 주실 것에 바로 답하기", () => {
+  const base = { title: "브랜드 사이트", packageName: "Standard", revision, badgeLabel: "보안 링크", footnote: "안내", onSubmit: vi.fn() };
+  const questions = ["하고 싶은 일은?", "참고 예시는?"];
+
+  it("질문마다 질문 글이 이름표로 붙은 여러 줄 입력 칸(500자)과 상자 아래 '답 보내기' 버튼 하나를 그리고, 빈 칸뿐이면 버튼을 막는다", () => {
+    render(<PublicRevisionView {...base} intakePending={["참고 이미지"]} briefPending={questions} onAnswer={vi.fn()} />);
+    const box = screen.getByTestId("revision-brief-pending");
+    // 받을 자료 바로 아래, 같은 모양의 상자다.
+    expect(screen.getByTestId("revision-intake-pending").nextElementSibling).toBe(box);
+    expect(box.className).toBe(screen.getByTestId("revision-intake-pending").className);
+    for (const question of questions) {
+      const field = within(box).getByLabelText(question);
+      expect(field.tagName).toBe("TEXTAREA");
+      expect(field).toHaveAttribute("maxLength", "500");
+    }
+    expect(box).toHaveTextContent("여기에 바로 답하거나 평소 대화창으로 알려 주세요.");
+    expect(box).not.toHaveTextContent("평소 대화창으로 답해 주세요.");
+    const send = screen.getByRole("button", { name: "답 보내기" });
+    expect(within(box).queryByRole("button")).not.toBeInTheDocument();
+    expect(box.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(send).toBeDisabled();
+    fireEvent.change(within(box).getByLabelText("참고 예시는?"), { target: { value: "   " } });
+    expect(send).toBeDisabled();
+  });
+
+  it("빈 칸은 빼고 쓴 답만 앞뒤 공백을 빼서 보내고, 보내는 중·성공 상태를 알린다", async () => {
+    let finish: (value: { status: "ok"; answered: number }) => void = () => {};
+    const onAnswer = vi.fn(() => new Promise<{ status: "ok"; answered: number }>((resolve) => { finish = resolve; }));
+    render(<PublicRevisionView {...base} briefPending={questions} onAnswer={onAnswer} />);
+    fireEvent.change(screen.getByLabelText("하고 싶은 일은?"), { target: { value: "  예약 받기  " } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+
+    expect(onAnswer).toHaveBeenCalledWith([{ question: "하고 싶은 일은?", answer: "예약 받기" }]);
+    expect(screen.getByRole("button", { name: "보내는 중…" })).toBeDisabled();
+    // 결과를 읽어 줄 알림 자리는 보내기 전부터 있다(화면 읽기 프로그램이 바뀐 내용을 읽게).
+    const status = screen.getByRole("status");
+    expect(status).toBeEmptyDOMElement();
+
+    finish({ status: "ok", answered: 1 });
+    await waitFor(() => expect(status).toHaveTextContent("답을 보냈어요. 작업자가 확인해요."));
+    expect(screen.getByLabelText("하고 싶은 일은?")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "답 보내기" })).toBeDisabled();
+  });
+
+  it("답한 질문이 목록에서 빠지면 남은 질문만 보이고, 다 답하면 상자 대신 성공 문구 한 줄만 남는다", async () => {
+    const onAnswer = vi.fn(async () => ({ status: "ok" as const, answered: 1 }));
+    const view = render(<PublicRevisionView {...base} briefPending={questions} onAnswer={onAnswer} />);
+    fireEvent.change(screen.getByLabelText("참고 예시는?"), { target: { value: "없음" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("답을 보냈어요."));
+
+    view.rerender(<PublicRevisionView {...base} briefPending={["하고 싶은 일은?"]} onAnswer={onAnswer} />);
+    expect(within(screen.getByTestId("revision-brief-pending")).getAllByRole("textbox")).toHaveLength(1);
+    expect(screen.queryByLabelText("참고 예시는?")).not.toBeInTheDocument();
+
+    view.rerender(<PublicRevisionView {...base} briefPending={[]} onAnswer={onAnswer} />);
+    expect(screen.queryByTestId("revision-brief-pending")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "답 보내기" })).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/^답을 보냈어요\. 작업자가 확인해요\.$/);
+  });
+
+  it("보내지 못하면 다시 보내 달라는 안내를 알리고, 쓴 답은 그대로 둔다", async () => {
+    const onAnswer = vi.fn().mockRejectedValueOnce(new Error("요청이 너무 빨라요. 잠시 뒤 다시 시도해주세요."));
+    render(<PublicRevisionView {...base} briefPending={questions} onAnswer={onAnswer} />);
+    fireEvent.change(screen.getByLabelText("하고 싶은 일은?"), { target: { value: "예약 받기" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("요청이 너무 빨라요. 잠시 뒤 다시 시도해주세요.");
+    expect(screen.getByLabelText("하고 싶은 일은?")).toHaveValue("예약 받기");
+    expect(screen.getByRole("button", { name: "답 보내기" })).toBeEnabled();
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+  });
+
+  it("보낸 질문을 하나도 못 찾았으면(이미 답 받음·질문 바뀜) 성공이라고 하지 않고 목록을 확인해 달라고 한다", async () => {
+    const onAnswer = vi.fn(async () => ({ status: "ok" as const, answered: 0 }));
+    render(<PublicRevisionView {...base} briefPending={questions} onAnswer={onAnswer} />);
+    fireEvent.change(screen.getByLabelText("하고 싶은 일은?"), { target: { value: "예약 받기" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("이미 답을 받았거나 바뀐 질문이에요.");
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+    expect(screen.getByLabelText("하고 싶은 일은?")).toHaveValue("예약 받기");
+  });
+
+  it("서버가 답 받기를 아직 지원하지 않으면 보내기를 거두고, 쓴 답은 읽기 전용으로 보여 주며 대화창으로 보내 달라고 한다", async () => {
+    const onAnswer = vi.fn(async () => ({ status: "unsupported" as const }));
+    render(<PublicRevisionView {...base} briefPending={questions} onAnswer={onAnswer} />);
+    fireEvent.change(screen.getByLabelText("하고 싶은 일은?"), { target: { value: "예약 받기" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "답 보내기" })).not.toBeInTheDocument());
+    const box = screen.getByTestId("revision-brief-pending");
+    // 쓴 답은 지우지 않고 복사할 수 있게 읽기 전용 칸으로 남긴다. 안 쓴 질문은 1단계처럼 글만.
+    const written = within(box).getByLabelText("하고 싶은 일은?");
+    expect(written).toHaveValue("예약 받기");
+    expect(written).toHaveAttribute("readOnly");
+    expect(within(box).queryByLabelText("참고 예시는?")).not.toBeInTheDocument();
+    const items = within(box).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(items[1].textContent).toBe("참고 예시는?");
+    expect(box).toHaveTextContent("이 링크로는 아직 답을 받을 수 없어요. 쓰신 답을 복사해 평소 대화창으로 보내 주세요.");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("지원하지 않는 서버인데 쓴 답이 없으면 1단계처럼 목록과 대화창 안내만 보인다", async () => {
+    const onAnswer = vi.fn(async () => ({ status: "unsupported" as const }));
+    const view = render(<PublicRevisionView {...base} briefPending={questions} onAnswer={onAnswer} />);
+    fireEvent.change(screen.getByLabelText("하고 싶은 일은?"), { target: { value: "예약 받기" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "답 보내기" })).not.toBeInTheDocument());
+    // 쓴 답을 받던 질문이 목록에서 사라지면(작업자가 '답 받음') 남은 질문은 글만 보인다.
+    view.rerender(<PublicRevisionView {...base} briefPending={["참고 예시는?"]} onAnswer={onAnswer} />);
+    const box = screen.getByTestId("revision-brief-pending");
+    expect(within(box).queryByRole("textbox")).not.toBeInTheDocument();
+    expect(box).toHaveTextContent("평소 대화창으로 답해 주세요. 답을 받으면 작업자가 이 목록에서 지워요.");
+  });
+
+  it("보낸 답 가운데 일부만 적혔으면 일부만 전달됐다고 사실대로 알리고, 쓴 칸은 비우지 않는다", async () => {
+    const onAnswer = vi.fn(async () => ({ status: "ok" as const, answered: 1 }));
+    render(<PublicRevisionView {...base} briefPending={questions} onAnswer={onAnswer} />);
+    fireEvent.change(screen.getByLabelText("하고 싶은 일은?"), { target: { value: "예약 받기" } });
+    fireEvent.change(screen.getByLabelText("참고 예시는?"), { target: { value: "없음" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("보낸 답 2개 중 1개만 전달됐어요.");
+    expect(screen.getByRole("status")).not.toHaveTextContent("답을 보냈어요.");
+    expect(screen.getByLabelText("하고 싶은 일은?")).toHaveValue("예약 받기");
+    expect(screen.getByLabelText("참고 예시는?")).toHaveValue("없음");
+  });
+
+  it("답 입력 칸 아래에 민감한 정보는 적지 말라는 한 줄을 둔다", () => {
+    render(<PublicRevisionView {...base} briefPending={questions} onAnswer={vi.fn()} />);
+    expect(screen.getByTestId("revision-brief-pending")).toHaveTextContent("주민번호·계좌번호 같은 민감한 정보는 적지 마세요.");
+  });
+
+  // 리뷰 MEDIUM 2: 답을 쓰다가 수정 요청을 보내 접수 화면으로 바뀌어도, 돌아오면 쓰던 답과 보내는 중 상태가 남는다.
+  it("답을 쓰다 수정 요청을 보내고 '다른 요청 남기기'로 돌아와도 쓰던 답이 남는다", async () => {
+    const onSubmit = vi.fn(async () => "pending" as const);
+    render(<PublicRevisionView {...base} onSubmit={onSubmit} briefPending={questions} onAnswer={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("하고 싶은 일은?"), { target: { value: "쓰던 답" } });
+    fireEvent.change(screen.getByLabelText("수정 요청 내용"), { target: { value: "로고를 키워 주세요" } });
+    fireEvent.click(screen.getByRole("button", { name: /요청 남기기/ }));
+    await screen.findByRole("heading", { name: "수정 요청을 남겼어요" });
+    expect(screen.queryByTestId("revision-brief-pending")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "다른 요청 남기기" }));
+    expect(screen.getByLabelText("하고 싶은 일은?")).toHaveValue("쓰던 답");
+    expect(screen.getByRole("button", { name: "답 보내기" })).toBeEnabled();
+  });
+
+  it("답을 보내는 중에 수정 요청 접수 화면으로 바뀌어도, 돌아오면 보낸 결과 알림이 남아 있다", async () => {
+    let finish: (value: { status: "ok"; answered: number }) => void = () => {};
+    const onAnswer = vi.fn(() => new Promise<{ status: "ok"; answered: number }>((resolve) => { finish = resolve; }));
+    const onSubmit = vi.fn(async () => "pending" as const);
+    render(<PublicRevisionView {...base} onSubmit={onSubmit} briefPending={questions} onAnswer={onAnswer} />);
+    fireEvent.change(screen.getByLabelText("하고 싶은 일은?"), { target: { value: "예약 받기" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+    expect(screen.getByRole("button", { name: "보내는 중…" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("수정 요청 내용"), { target: { value: "로고를 키워 주세요" } });
+    fireEvent.click(screen.getByRole("button", { name: /요청 남기기/ }));
+    await screen.findByRole("heading", { name: "수정 요청을 남겼어요" });
+    finish({ status: "ok", answered: 1 });
+    await waitFor(() => expect(onAnswer).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "다른 요청 남기기" }));
+    await waitFor(() => expect(screen.getByTestId("revision-brief-status")).toHaveTextContent("답을 보냈어요. 작업자가 확인해요."));
+  });
+
+  it("앞 질문이 목록에서 빠져도 남은 질문의 입력 칸은 같은 칸이다(질문 글로 구분)", () => {
+    const view = render(<PublicRevisionView {...base} briefPending={questions} onAnswer={vi.fn()} />);
+    const second = screen.getByLabelText("참고 예시는?");
+    view.rerender(<PublicRevisionView {...base} briefPending={["참고 예시는?"]} onAnswer={vi.fn()} />);
+    expect(screen.getByLabelText("참고 예시는?")).toBe(second);
+  });
+
+  it("답 받기를 넘기지 않은 화면(옛 방식)은 입력 칸 없이 목록과 대화창 안내만 그린다", () => {
+    render(<PublicRevisionView {...base} briefPending={questions} />);
+    expect(screen.queryByRole("textbox", { name: "하고 싶은 일은?" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "답 보내기" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("새 색·새 부품 없이 수정 요청 폼의 클래스를 다시 쓴다", () => {
+    render(<PublicRevisionView {...base} briefPending={questions} onAnswer={vi.fn()} />);
+    const send = screen.getByRole("button", { name: "답 보내기" });
+    expect(send.className).toBe(screen.getByRole("button", { name: /요청 남기기/ }).className);
+    expect(screen.getByLabelText("하고 싶은 일은?").closest(".publicRevisionFields")).not.toBeNull();
+    const css = readFileSync(resolve(process.cwd(), "src/styles/theme.css"), "utf8");
+    expect(css).not.toMatch(/publicRevisionBrief|briefAnswer/);
   });
 });

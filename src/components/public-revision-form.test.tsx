@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { createSeedState } from "@/lib/store";
@@ -161,5 +161,54 @@ describe("PublicRevisionForm 로컬 모드 안내", () => {
     mountWith([legacy], "token_legacy");
     expect(screen.getByLabelText("수정 요청 내용")).toBeInTheDocument();
     expect(screen.queryByTestId("revision-brief-pending")).not.toBeInTheDocument();
+  });
+
+  // 2026-12-08: 로컬 모드도 고객 링크에서 바로 답한다. 같은 브라우저 저장소의 일감에 서버와 같은 규칙으로 적는다.
+  it("답을 보내면 이 브라우저의 일감에 적는 함수로 질문 글과 답을 넘기고 성공을 알린다", async () => {
+    const job = {
+      ...seed.jobs[0],
+      revisionPortalToken: "token_answer",
+      revisionPortalEnabled: true,
+      status: "active" as const,
+      briefQuestions: [{ id: "b1", question: "하고 싶은 일은?" }, { id: "b2", question: "참고 예시는?" }],
+    };
+    const answerPublicBriefQuestions = vi.fn(() => 1);
+    vi.mocked(useWorkspace).mockReturnValue({
+      jobs: [job],
+      settings: {},
+      hydrated: true,
+      recordPublicRevision: vi.fn(),
+      answerPublicBriefQuestions,
+    } as unknown as ReturnType<typeof useWorkspace>);
+    render(<PublicRevisionForm token="token_answer" />);
+
+    fireEvent.change(screen.getByLabelText("참고 예시는?"), { target: { value: "없음" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("답을 보냈어요. 작업자가 확인해요."));
+    expect(answerPublicBriefQuestions).toHaveBeenCalledWith("token_answer", [{ question: "참고 예시는?", answer: "없음" }]);
+  });
+
+  it("그 사이 링크가 꺼져 적을 일감이 없으면 실패로 알리고 쓴 답을 남긴다", async () => {
+    const job = {
+      ...seed.jobs[0],
+      revisionPortalToken: "token_gone",
+      revisionPortalEnabled: true,
+      status: "active" as const,
+      briefQuestions: [{ id: "b1", question: "하고 싶은 일은?" }],
+    };
+    vi.mocked(useWorkspace).mockReturnValue({
+      jobs: [job],
+      settings: {},
+      hydrated: true,
+      recordPublicRevision: vi.fn(),
+      answerPublicBriefQuestions: vi.fn(() => null),
+    } as unknown as ReturnType<typeof useWorkspace>);
+    render(<PublicRevisionForm token="token_gone" />);
+
+    fireEvent.change(screen.getByLabelText("하고 싶은 일은?"), { target: { value: "예약" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("사용할 수 없는 링크예요.");
+    expect(screen.getByLabelText("하고 싶은 일은?")).toHaveValue("예약");
   });
 });

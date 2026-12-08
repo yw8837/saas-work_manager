@@ -30,11 +30,16 @@ import {
   toggleIntakeItem as applyIntakeToggle,
   toggleBriefQuestion as applyBriefToggle,
   setBriefQuestionNote as applyBriefNote,
+  answerBriefQuestions as applyBriefAnswers,
+  clearBriefCustomerAnswer as applyClearBriefAnswer,
+  markBriefAnswersSeen as applyBriefAnswersSeen,
   setJobSource as applyJobSource,
   toggleJobCompletion,
   updateJobInfo as applyJobInfo,
   updateTaskStatus,
   BETA_GRANT_DAYS,
+  type BriefAnswerInput,
+  type BriefQuestion,
   type CreateAddonInput,
   type Job,
   type JobLimitKind,
@@ -78,9 +83,11 @@ import {
   createSecurePortalToken,
   getHostedRuntimeBoundary,
   getSupabaseBrowserClient,
+  hasNewerCustomerAnswer,
   loadHostedSubscription,
   loadHostedWorkspace,
   mergeRemoteRevisionEvidence,
+  withCustomerAnswerFrom,
   redeemHostedInviteCode,
   type HostedSubscription,
   prepareStateForHosted,
@@ -147,6 +154,10 @@ type WorkspaceContextValue = AppState & {
   toggleBriefQuestion: (jobId: string, questionId: string) => void;
   /** 착수 전 질문 옆 한 줄 메모(선택). 비우면 지운다. */
   updateBriefNote: (jobId: string, questionId: string, note: string) => void;
+  /** 고객이 링크에서 보낸 답을 지운다('답 받음'은 그대로). 개인정보를 지우는 수단이라 완료한 일감에서도 된다. */
+  clearBriefAnswer: (jobId: string, questionId: string) => void;
+  /** 일감 화면에서 착수 전 질문을 보면 새 답을 본 것으로 적는다. 새 답이 없으면 아무것도 저장하지 않는다. */
+  markBriefAnswersSeen: (jobId: string) => void;
   toggleJobWaiting: (jobId: string) => void;
   completeJob: (jobId: string) => void;
   /** 받은 곳을 바꾸거나 지운다(undefined). 고객 링크·수정 횟수와 상관없어 완료한 일감에서도 된다. */
@@ -171,6 +182,11 @@ type WorkspaceContextValue = AppState & {
     content: string,
     clientLabel?: string,
   ) => { jobId: string; usage: RevisionUsage } | null;
+  /**
+   * 이 브라우저 저장 모드의 고객 링크에서 착수 전 질문에 답한다(서버 submit_workspace_brief_answers와 같은 규칙).
+   * 실제로 적은 개수를 돌려주고, 쓸 수 없는 링크(꺼짐·끝난 일감·없음)면 null. 입력 모양이 틀리면 도메인 오류를 던진다.
+   */
+  answerPublicBriefQuestions: (token: string, answers: BriefAnswerInput[]) => number | null;
   /** 패키지를 목록에 반영했으면 true. 보관된 패키지이거나 플랜 한도로 새 패키지를 못 넣으면 아무것도 바꾸지 않고 false. */
   savePackage: (template: PackageTemplate) => boolean;
   archivePackage: (packageId: string) => void;
@@ -202,14 +218,43 @@ function cloneOption(template: OptionTemplate): OptionTemplate {
   };
 }
 
-function stateWithoutRevisionEvidence(state: AppState): string {
+const CUSTOMER_ANSWER_KEYS = new Set(["customerAnswer", "customerAnsweredAt", "answeredAt"]);
+
+/**
+ * 서버본 질문이 이전 것에서 '고객이 링크에서 새로 답한 것'만 달라졌는지.
+ * 서버 함수는 아직 답 받지 않은 질문에만 고객 답·답한 시각·답 받은 시각(같은 시각)을 적으므로, 이전 질문은 미답이고
+ * 서버본은 새 고객 답이 있으며 답 받은 시각이 고객 답 시각과 같고, 그 세 칸 밖(id·질문 글·메모 등)은 모두 같아야 한다.
+ * 서버(jsonb)는 키 순서를 바꿔 돌려주므로 키별로 비교한다.
+ */
+function isCustomerAnswerOnlyChange(previous: BriefQuestion | undefined, remote: BriefQuestion): boolean {
+  if (!previous || previous.answeredAt || !hasNewerCustomerAnswer(remote, previous) || remote.answeredAt !== remote.customerAnsweredAt) return false;
+  const before = previous as unknown as Record<string, unknown>;
+  const after = remote as unknown as Record<string, unknown>;
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)].filter((key) => !CUSTOMER_ANSWER_KEYS.has(key)));
+  return [...keys].every((key) => jsonEqual(before[key], after[key]));
+}
+
+/** 비교용 문자열. `previous`를 주면 고객 답만 붙은 질문을 이전 것으로 되돌려, 그 차이는 같다고 본다. */
+function stateWithoutRevisionEvidence(state: AppState, previous?: AppState): string {
+  const previousJobs = previous ? new Map(previous.jobs.map((job) => [job.id, job])) : undefined;
   return JSON.stringify({
     ...state,
-    jobs: state.jobs.map((job) => ({
-      ...job,
-      revisions: [],
-      updatedAt: "",
-    })),
+    jobs: state.jobs.map((job) => {
+      const previousQuestions = new Map((previousJobs?.get(job.id)?.briefQuestions ?? []).map((question) => [question.id, question]));
+      return {
+        ...job,
+        revisions: [],
+        updatedAt: "",
+        ...(previousJobs && job.briefQuestions
+          ? {
+              briefQuestions: job.briefQuestions.map((question) => {
+                const before = previousQuestions.get(question.id);
+                return isCustomerAnswerOnlyChange(before, question) ? before : question;
+              }),
+            }
+          : {}),
+      };
+    }),
   });
 }
 
@@ -217,9 +262,12 @@ function stateWithoutRevisionEvidence(state: AppState): string {
  * 저장 충돌 때 "서버가 바뀐 것이 고객 링크로 새 요청이 붙은 것뿐인가"를 판정한다.
  * 기존 기록이 하나라도 바뀌었으면(다른 기기의 '수정 완료'·반려·추가 작업 분류) 추가만 있는 경우가 아니다.
  * 그런 변경을 '추가만'으로 보면 새 id만 붙이는 경로가 다른 기기의 완료를 오래된 확인 대기로 덮어쓴다.
+ * 2026-12-08: 고객이 링크에서 착수 전 질문에 답한 것(그 질문의 고객 답 세 칸만 바뀜, isCustomerAnswerOnlyChange)도 '추가만'으로 본다.
+ * 그때 합치기(mergeRemoteRevisionEvidence)는 그 질문의 고객 답 세 칸만 서버 것으로 바꾸고 메모 등은 이 기기 것을 둔다.
+ * 그래서 제작자가 같은 질문을 같은 때 바꿨으면 고객 답 칸(customerAnswer·customerAnsweredAt·answeredAt)은 서버 것을, 메모는 제작자 것을 따른다.
  */
 export function isPublicRevisionAppendOnly(previous: AppState, remote: AppState): boolean {
-  if (stateWithoutRevisionEvidence(remote) !== stateWithoutRevisionEvidence(previous)) return false;
+  if (stateWithoutRevisionEvidence(remote, previous) !== stateWithoutRevisionEvidence(previous)) return false;
   const previousJobs = new Map(previous.jobs.map((job) => [job.id, job]));
   return remote.jobs.every((remoteJob) => {
     const previousJob = previousJobs.get(remoteJob.id);
@@ -283,6 +331,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+/** `target` 질문의 고객 답 세 칸을 `source`와 똑같이 맞춘다(`source`에 없는 칸은 지운다). 나머지 칸은 `target` 것. */
+function withCustomerAnswerFieldsOf(target: Record<string, unknown>, source: Record<string, unknown>): Record<string, unknown> {
+  const next = { ...target };
+  for (const key of CUSTOMER_ANSWER_KEYS) {
+    if (source[key] === undefined) delete next[key];
+    else next[key] = source[key];
+  }
+  return next;
+}
+
 function isKeyedArray(value: unknown[]): value is Array<Record<string, unknown> & { id: string }> {
   return value.every((item) => isRecord(item) && typeof item.id === "string");
 }
@@ -317,6 +375,26 @@ function mergeWorkspaceValue(
   // 일감의 시작 안내 보낸 시각·완료 시각은 두 기기가 따로 남겨도 먼저 것을 남긴다(할 일·수정 요청의 완료 시각은 그대로 충돌).
   if (/^workspace\.jobs\[[^\]]+\]\.(?:startSharedAt|completedAt)$/.test(path) && typeof local === "string" && typeof remote === "string") {
     return { value: local < remote ? local : remote, conflicts: [] };
+  }
+
+  // 새 답을 본 시각은 제작자만 적는 값이다. 두 기기가 따로 적었으면 늦은 값을 남긴다(서버 고객 답 함수는 이 칸을 쓰지 않는다).
+  if (/\.briefQuestions\[[^\]]+\]\.customerAnswerSeenAt$/.test(path) && typeof local === "string" && typeof remote === "string") {
+    return { value: local > remote ? local : remote, conflicts: [] };
+  }
+
+  // 서버본에 공통 조상(base)보다 새 고객 링크 답이 붙은 착수 전 질문. 고객 답 세 칸(customerAnswer·customerAnsweredAt·answeredAt)만 따로 정하고
+  // 메모 등 나머지는 보통대로 합친다. 그래서 제작자가 같은 때 '답 받음'을 눌러도 충돌로 멈추지 않는다.
+  // - 서버 답이 이 기기 답보다 새것(이 기기에 답이 없거나 더 옛 답)이면 세 칸은 서버 것('추가만' 경로의 mergeRemoteRevisionEvidence와 같은 규칙).
+  // - 이 기기도 같은 답을 이미 받았으면(같은 customerAnsweredAt, '답 지우기'로 지운 답 포함) 세 칸은 이 기기 것: 제작자가 푼 '답 받음'·지운 답을 되살리지 않는다.
+  // 공통 조상과 다른 쪽에도 세 칸을 고른 쪽 것으로 맞춰 두므로 다시 들어와도 이 갈래를 타지 않는다.
+  if (
+    /^workspace\.jobs\[[^\]]+\]\.briefQuestions\[[^\]]+\]$/.test(path)
+    && isRecord(base) && isRecord(local) && isRecord(remote)
+    && hasNewerCustomerAnswer(remote, base)
+  ) {
+    return hasNewerCustomerAnswer(remote, local)
+      ? mergeWorkspaceValue(withCustomerAnswerFrom(base, remote), withCustomerAnswerFrom(local, remote), remote, path)
+      : mergeWorkspaceValue(withCustomerAnswerFieldsOf(base, local), local, withCustomerAnswerFieldsOf(remote, local), path);
   }
 
   if (Array.isArray(local) && Array.isArray(remote) && Array.isArray(base)) {
@@ -1452,6 +1530,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [updateJob],
   );
 
+  const clearBriefAnswer = useCallback(
+    (jobId: string, questionId: string) => {
+      updateJob(jobId, (job) => applyClearBriefAnswer(job, questionId));
+    },
+    [updateJob],
+  );
+
+  const markBriefAnswersSeen = useCallback(
+    (jobId: string) => {
+      // 화면을 열 때마다 부르므로, 새 답이 없으면 저장을 부르지 않는다.
+      const job = stateRef.current.jobs.find((item) => item.id === jobId);
+      if (!job || applyBriefAnswersSeen(job) === job) return;
+      updateJob(jobId, (current) => applyBriefAnswersSeen(current));
+    },
+    [updateJob],
+  );
+
   const toggleJobWaiting = useCallback(
     (jobId: string) => {
       updateJob(jobId, (job) => {
@@ -1610,6 +1705,30 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         };
       });
       return receipt;
+    },
+    [commitState],
+  );
+
+  const answerPublicBriefQuestions = useCallback(
+    (token: string, answers: BriefAnswerInput[]) => {
+      let answered: number | null = null;
+      commitState((current) => {
+        const job = current.jobs.find(
+          (item) =>
+            item.status === "active" &&
+            item.revisionPortalToken === token &&
+            item.revisionPortalEnabled,
+        );
+        if (!job) return current;
+        const result = applyBriefAnswers(job, answers);
+        answered = result.answered;
+        if (result.job === job) return current;
+        return {
+          ...current,
+          jobs: current.jobs.map((item) => (item.id === job.id ? result.job : item)),
+        };
+      });
+      return answered;
     },
     [commitState],
   );
@@ -1829,6 +1948,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       toggleIntake,
       toggleBriefQuestion,
       updateBriefNote,
+      clearBriefAnswer,
+      markBriefAnswersSeen,
       toggleJobWaiting,
       completeJob,
       setJobSource,
@@ -1842,6 +1963,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       completeRevision,
       markRevisionExtraScope,
       recordPublicRevision,
+      answerPublicBriefQuestions,
       savePackage,
       archivePackage,
       saveOption,
@@ -1854,7 +1976,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       updateSettings,
       resetDemo,
     }),
-    [state, hydrated, boundary.requestedMode, authStatus, authError, userEmail, userId, saveStatus, saveError, realtimeStatus, realtimeError, alerts, plan, basePlan, planAccess, limits, activeJobs, canCreateJob, jobLimitHit, canCreatePackage, canCreateOption, activateInviteCode, signInWithGoogle, signOut, deleteAccount, createJob, toggleTask, toggleIntake, toggleBriefQuestion, updateBriefNote, toggleJobWaiting, completeJob, setJobSource, markStartShared, updateJobInfo, deleteJob, setRevisionPortalEnabled, rotateRevisionPortalToken, recordRevision, revertRevision, completeRevision, markRevisionExtraScope, recordPublicRevision, savePackage, archivePackage, saveOption, archiveOption, applyIndustryStarter, updateJobLinks, createAddon, confirmAddon, cancelAddon, updateSettings, resetDemo],
+    [state, hydrated, boundary.requestedMode, authStatus, authError, userEmail, userId, saveStatus, saveError, realtimeStatus, realtimeError, alerts, plan, basePlan, planAccess, limits, activeJobs, canCreateJob, jobLimitHit, canCreatePackage, canCreateOption, activateInviteCode, signInWithGoogle, signOut, deleteAccount, createJob, toggleTask, toggleIntake, toggleBriefQuestion, updateBriefNote, clearBriefAnswer, markBriefAnswersSeen, toggleJobWaiting, completeJob, setJobSource, markStartShared, updateJobInfo, deleteJob, setRevisionPortalEnabled, rotateRevisionPortalToken, recordRevision, revertRevision, completeRevision, markRevisionExtraScope, recordPublicRevision, answerPublicBriefQuestions, savePackage, archivePackage, saveOption, archiveOption, applyIndustryStarter, updateJobLinks, createAddon, confirmAddon, cancelAddon, updateSettings, resetDemo],
   );
 
   return (

@@ -83,6 +83,8 @@ export function JobDetail({ jobId }: { jobId: string }) {
     toggleIntake,
     toggleBriefQuestion,
     updateBriefNote,
+    clearBriefAnswer,
+    markBriefAnswersSeen,
     toggleJobWaiting,
     completeJob,
     setJobSource,
@@ -805,7 +807,7 @@ export function JobDetail({ jobId }: { jobId: string }) {
         <div className="detailMain">
           {/* 안내 띠를 닫으면 지금 상황에 맞는 문구를 다시 복사할 수 있다. 링크 준비 여부는 저장 직후 안내와 같다.
               Sites는 알림 팝오버로 다른 일감을 열어도 이 화면을 다시 쓰므로, 일감마다 새로 그려 앞 일감에서 고른 칩을 넘기지 않는다. */}
-          {!sendBannerOpen && <ClientMessages key={job.id} job={job} link={messageLink} today={localToday()} onStartShared={recordStartShared} />}
+          {!sendBannerOpen && <ClientMessages key={job.id} job={job} link={messageLink} localOnly={runtimeMode === "local"} today={localToday()} onStartShared={recordStartShared} />}
 
           <section className="contentSection taskDetailSection">
             <div className="sectionHeadingRow">
@@ -886,6 +888,9 @@ export function JobDetail({ jobId }: { jobId: string }) {
             active={job.status === "active"}
             onToggle={toggleBriefQuestion}
             onNote={updateBriefNote}
+            onClearAnswer={clearBriefAnswer}
+            onSeen={markBriefAnswersSeen}
+            localOnly={runtimeMode === "local"}
             action={remainingCopyButton("brief-copy-remaining")}
           />
 

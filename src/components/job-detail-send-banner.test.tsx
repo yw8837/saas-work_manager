@@ -170,6 +170,28 @@ describe("시작 전 받을 자료·착수 전 질문", () => {
     expect(answered).not.toHaveTextContent("가장 하고 싶은 일");
   });
 
+  // 2026-12-08 리뷰 반영: 이 브라우저 저장 모드의 링크는 다른 기기의 고객이 열 수 없다.
+  it("로그인 모드는 '링크에서 바로 답'을 알리고, 이 브라우저 저장 모드는 시작 안내·구획 안내에 그 말을 쓰지 않는다", () => {
+    renderBrief("https://ilgam.example/jobs/job_send?send=1");
+    expect(screen.getByTestId("send-message-preview")).toHaveTextContent("알려 주실 것은 아래 링크에서 바로 답하셔도 돼요.");
+    expect(screen.getByTestId("brief-section")).toHaveTextContent("안 받은 질문은 고객 링크에서 바로 답할 수 있어요");
+    cleanup();
+
+    jsdom.reconfigure({ url: "https://ilgam.example/jobs/job_send?send=1" });
+    const composed = composeJob({ jobId: "job_send", revisionPortalToken: "token_send", clientLabel: "보내기 고객", startDate: "2026-10-30", package: briefTemplate, now: "2026-10-30T00:00:00.000Z" });
+    vi.mocked(useWorkspace).mockReturnValue({
+      jobs: [{ ...composed, revisionPortalEnabled: true }],
+      settings: {},
+      hydrated: true,
+      runtimeMode: "local",
+      saveStatus: "saved",
+      markStartShared,
+    } as unknown as ReturnType<typeof useWorkspace>);
+    render(<JobDetail jobId="job_send" />);
+    expect(screen.getByTestId("send-message-preview")).not.toHaveTextContent("링크에서 바로 답하셔도");
+    expect(screen.getByTestId("brief-section")).toHaveTextContent("안 받은 질문은 고객 링크에 보여요 · 고객은 평소 대화창으로 답해요");
+  });
+
   it("질문 체크는 답 받음으로 저장하고, 메모는 칸을 벗어날 때만 저장한다", () => {
     const { toggleBriefQuestion, updateBriefNote } = renderBrief("https://ilgam.example/jobs/job_send");
     expect(screen.getByTestId("brief-section")).toHaveTextContent("0/2 답 받음");

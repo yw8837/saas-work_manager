@@ -108,7 +108,8 @@ export function availableSituations(job: Job, today: string): MessageSituation[]
   return order.filter((situation) => matches[situation]);
 }
 
-export function situationMessage(situation: MessageSituation, input: { job: Job; link: string | null }): string {
+/** `localOnly`: 이 브라우저 저장 모드(링크가 이 브라우저에서만 열림). 시작 안내에서 '링크에서 바로 답하셔도 돼요' 줄을 뺀다. */
+export function situationMessage(situation: MessageSituation, input: { job: Job; link: string | null; localOnly?: boolean }): string {
   const { job } = input;
   // 완료한 일감은 고객 링크가 서버에서 막히므로, 넘겨받아도 넣지 않는다.
   const link = job.status === "active" ? input.link : null;
@@ -157,6 +158,7 @@ export function situationMessage(situation: MessageSituation, input: { job: Job;
         link,
         pendingIntake: pendingIntakeLabels(job),
         pendingQuestions: pendingBriefQuestions(job),
+        localOnly: input.localOnly,
       });
     case "addon": {
       const addons = addonsToAnnounce(job);

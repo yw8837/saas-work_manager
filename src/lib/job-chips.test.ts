@@ -44,6 +44,20 @@ describe("일감 상태 칩(알약)", () => {
     expect(jobChips({ ...busy, status: "completed" }, TODAY).extras).toEqual([]);
     expect(jobChips(job(), TODAY).extras).toEqual([]);
   });
+
+  // 2026-12-08: 제작자가 아직 보지 않은 고객 링크 답(설계 원안의 '새 답' 표시).
+  it("덧붙는 칩: 아직 보지 않은 고객 링크 답이 있으면 새 답 n(주황, 진행 중 일감만), 본 답은 세지 않는다", () => {
+    const at = "2026-11-03T01:00:00.000Z";
+    const answered = job({
+      briefQuestions: [
+        { id: "b1", question: "하고 싶은 일은?", customerAnswer: "예약", customerAnsweredAt: at, answeredAt: at },
+        { id: "b2", question: "참고 예시는?", customerAnswer: "없음", customerAnsweredAt: at, answeredAt: at, customerAnswerSeenAt: at },
+        { id: "b3", question: "꼭 넣을 것은?", customerAnswer: "로고", customerAnsweredAt: at, answeredAt: at },
+      ],
+    });
+    expect(jobChips(answered, TODAY).extras).toEqual([{ label: "새 답 2", tone: "amber" }]);
+    expect(jobChips({ ...answered, status: "completed" }, TODAY).extras).toEqual([]);
+  });
 });
 
 describe("오늘 화면과 같은 기준", () => {

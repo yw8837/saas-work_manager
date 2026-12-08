@@ -2,7 +2,7 @@
 
 새 세션을 열면 이 파일부터 읽고 "다음 작업" 1번부터 진행한다. 사람이 첫 메시지로 "HANDOFF.md 보고 다음 작업 진행해"라고만 써도 되게 만든 문서다.
 
-마지막 갱신: 2026-11-05 (벤치마킹 적용 2가지, PR #36)
+마지막 갱신: 2026-12-08 (고객 링크 착수 전 질문 1단계 운영 배포, 2단계 PR)
 
 ## 제품 한 줄
 
@@ -12,7 +12,29 @@
 
 ## 지금 상태
 
-### 2026-12-07 Claude — 고객 링크에 착수 전 질문 보이기 1단계 (브랜치 `claude/link-brief-questions`, origin/main `4844749` 기준, 커밋·push·운영 DB 적용·배포 안 함)
+### 2026-12-08 Claude — 고객 링크에서 착수 전 질문에 바로 답하기 2단계 (브랜치 `claude/link-brief-answers`, main `3930e03` 위, 운영 DB 적용·배포 안 함)
+- 설계 `docs/superpowers/specs/2026-12-07-link-brief-questions-design.md` '2단계' 절을 실제 구현대로 고쳤다(정한 규칙 포함).
+- DB: migration `20261208120000_public_brief_answers`. 익명 실행 함수 `submit_workspace_brief_answers(p_token text, p_answers jsonb, p_idempotency_key uuid)` → `(answered, submitted_at)`. 질문은 글로 찾는다(아직 답 안 받은 질문 중 btrim·80자로 다듬은 글이 같은 첫 항목). 그 질문에 `customerAnswer`·`customerAnsweredAt`·`answeredAt`(같은 시각)을 적고 note는 그대로, 못 찾은 질문은 건너뛰고 적은 개수를 돌려준다(0도 오류 아님). 하나라도 적으면 문서 버전 +1. 답은 앞뒤 공백 뺀 1~500자, 1~5개. 횟수 제한은 수정 요청과 같은 값(3초·시간당 20·하루 100)이지만 새 기록 테이블 `workspace_brief_answer_submissions`(답 글 없음, RLS 켜고 익명·로그인 권한 없음, 포털 삭제 때 함께 삭제)로 따로 센다. 원장 테이블·포털 카운터는 안 건드린다. `get_workspace_revision_view`는 그대로.
+- DB 시험 `supabase/tests/public_brief_answers.sql`(PGlite, `node scripts/test-native-push-db.mjs`에 넣음), 권한 시험 `rpc_execution_surface.sql`에 새 함수 한 줄(26개).
+- 앱: 로그인 모드 `submitHostedBriefAnswers`(함수가 없는 옛 DB면 '지원 안 함' → 고객 화면이 1단계 문구로 돌아감), 로컬·체험 모드 `answerBriefQuestions(job, answers, now)`(engine.ts, 같은 규칙). 타입 `BriefQuestion.customerAnswer?`·`customerAnsweredAt?`.
+- 고객 화면: '알려 주실 것' 상자에 질문마다 여러 줄 입력 칸(500자, 질문 글이 이름표)과 상자 아래 '답 보내기' 버튼. 보내는 중·성공("답을 보냈어요. 작업자가 확인해요.")·실패(쓴 답 유지)·하나도 못 찾음. 답한 질문은 목록에서 빠지고 다 답하면 성공 문구 한 줄. 수정 요청 폼 클래스 재사용, 새 CSS 없음.
+- 제작자 화면: 질문 아래 고객 답을 읽기 전용으로 "고객이 링크에서 답함 · 날짜"와 함께(메모 칸과 따로). '답 받음'을 풀어도 고객 답은 남고, 고객이 다시 답하면 덮어쓴다. 구획 안내 "안 받은 질문은 고객 링크에서 바로 답할 수 있어요".
+- 저장 충돌: `isPublicRevisionAppendOnly`가 '고객 답만 붙음'도 안전한 덧붙임으로 본다. 같은 질문을 같은 때 바꾸면 고객 답 세 칸은 서버, note는 제작자(3갈래 합치기도 같은 규칙).
+- 카톡 시작 안내: 링크가 함께 갈 때만 질문 목록 뒤에 "알려 주실 것은 아래 링크에서 바로 답하셔도 돼요."
+- 확인: `npm test` 178파일·1690개 통과, `npm run typecheck` 통과, `npm run lint` 오류 0(경고 2개는 원래 있던 engine.ts 것), `node scripts/test-native-push-db.mjs` 통과(새 시험은 migration을 빼면 실패하고, 미답 조건·시간당 한도·answeredAt 적기를 일부러 깨면 각각 잡는 것도 봤다). 로컬 모드 운영 빌드를 창 없는 브라우저(임시 시험, 지움)로 PC·휴대폰 390폭에서 열어 `/r/demo-mora-revision` 질문 3개에 마우스·키보드(Tab→버튼 Enter)로 답 보내기 → 목록에서 빠짐 → 다 답하면 성공 문구 한 줄, 가로 넘침 0·콘솔 오류 0, `/jobs`에서 그 일감을 열어 질문 아래 "고객이 링크에서 답함 · 12월 8일"과 답 글, '답 받음'을 풀면 고객 답은 남고 고객 링크에 그 질문만 다시 보이는 것까지 봤다. 로그인 모드(운영 DB)로는 안 봤다.
+- **같은 날 보안·코드 리뷰 반영**(설계 문서 2단계 절에 규칙 전부):
+  - 개인정보(사용자 승인 "응, 같이 고쳐"): 방침 `2026-12-08-beta.7`(시행일 12월 8일). 처리 항목 '고객 수정 요청·착수 전 질문 답', 보유 기간 "질문 답은 사용자가 지우면 그때 삭제", 약관 민감 정보 주의 대상·고객 안내 대상에 질문 답. beta.6 절차 그대로: manifest digest 재계산(`node scripts/policy-publication-manifest.mjs --print-digests`), `POLICY_CHANGE_NOTICE`, migration `20261208130000_policy_beta7_brief_answers`(본문은 beta.6과 같고 버전·bundleDigest만), 시험 `policy_beta6_acceptance.sql` → `policy_beta7_acceptance.sql`(git mv, beta.6도 거절 확인), `signup_source.sql` 버전. 기존 계정은 다시 동의. 고객 화면 '개인정보 처리 안내'와 답 칸 아래 "주민번호·계좌번호 같은 민감한 정보는 적지 마세요."
+  - 답 지우기: 제작자 화면 '답 지우기'(확인 한 번, 완료 일감에서도). 지운 답 시각만 `clearedCustomerAnsweredAt`에 남겨 합치기가 되살리지 않게 함.
+  - 합치기: 이 기기가 서버와 같은 답을 이미 받았으면 세 칸은 이 기기 것(리뷰 재현 순서 시험 추가), 서버에 `answeredAt`이 없으면 이 기기 체크 유지, 일감 `updatedAt`은 늦은 값, `customerAnswerSeenAt`은 늦은 값.
+  - 고객 화면: 상자 상태를 `PublicRevisionView`로 올려 수정 요청 접수 화면을 다녀와도 초안·보내기 결과 유지, 일부만 적히면 "보낸 답 N개 중 M개만 전달됐어요"(쓴 칸 유지, 로그인 모드는 목록을 미리 빼지 않음), '지원 안 함'이면 쓴 답을 읽기 전용으로 남기고 대화창으로 보내 달라고 안내, 목록 key는 질문 글.
+  - 새 답: `customerAnswerSeenAt`. 일감 화면 '착수 전 질문' 제목 옆 '새 답 N'(본 것으로 적음), 일감 목록 칩 '새 답 N'(주황). 오늘 화면은 칩 체계가 없어 안 넣음.
+  - SQL(`20261208120000` 파일 직접 수정, 운영 미적용): profiles 직접 외래키 제거(계정 삭제 연쇄는 포털로 이어짐을 시험), 다듬기 함수 `ilgam_private.brief_answer_text`·`brief_question_key`(보이는 글자 없는 답 거절·글 방향 제어 문자 삭제), 하루 횟수 범위 조건, 30일 정리(`cleanup_workspace_brief_answer_submissions`+문장 트리거), `status is distinct from 'active'`, 문서 잠금 전 잠금 없는 간격 검사. 앱 다듬기도 같은 규칙(코드포인트, 1단계 `left(btrim(),80)`에 맞춤)이고 입력 표 `supabase/tests/brief_text_cases.json`을 JS·SQL 시험이 함께 쓴다. 42883은 오류 문구에 함수 이름이 있을 때만 '지원 안 함'.
+  - 그 밖: 제작자 화면 고객 답 줄바꿈 유지(`.briefCustomerAnswerText`), 이 브라우저 저장 모드는 구획 안내·카톡 시작 안내에 '링크에서 바로 답' 안 씀, 결과 타입 하나(`BriefAnswerResult`)·`BRIEF_ANSWER_MAX` 한 곳.
+  - 확인(혼자 돌림): `npm test` 179파일·1742개 통과, `npm run typecheck` 통과, `npm run lint` 오류 0(경고 2개는 원래 있던 engine.ts 것), `node scripts/test-native-push-db.mjs` 통과(고친 6가지를 하나씩 일부러 되돌리면 각각 실패하는 것도 봄), `npm run build` 통과. 이 브라우저 저장 모드 운영 빌드를 창 없는 브라우저로 PC·390폭에서: 답 쓰다 수정 요청 보내고 돌아와도 초안 유지, 일부 전송 안내, 일감 목록·일감 화면 '새 답 1'(제목과 같은 줄), 답 줄바꿈, 답 지우기 뒤 '답 받음' 유지, 본 뒤 목록 칩 사라짐, 가로 넘침 0·콘솔 오류 0. 로그인 모드(운영 DB)로는 안 봄.
+  - 사용자 확인 필요: 답 제출 기록 테이블(답 글 없이 요청 해시·개수·시각, 30일 보관. 12-09부터 요청 해시는 질문 글로만 만든다)을 방침에 따로 적을지(이번엔 안 적음). '답 지우기' 버튼 크기는 같은 화면 '되돌리기'와 같은 작은 글자 버튼이다.
+
+### 2026-12-07 Claude — 고객 링크에 착수 전 질문 보이기 1단계 (PR #63, 2026-12-08 main `3930e03` 병합·22:13 운영 배포 Worker `15842f2e`·migration `20261207120000` 적용)
+- **12-08 운영 배포**: 보안 권고 대응 PR #64(main `505d70b`)를 먼저 병합하고 PR #63을 병합했다. migration `20261207120000` 먼저(21:19) → 앱(22:13). `check:release`·`cloudflare:production:check`·`smoke:remote`(13개) 통과. 운영 DB에서 함수 반환 열 `brief_pending`과 anon·authenticated·service_role 실행 권한을 확인했고, 켜진 링크 일감 6개 중 안 받은 질문이 있는 3개는 같은 개수, 없는 3개는 빈 목록이 나왔다(개수만 봄). 운영 화면 묶음에 `revision-brief-pending`이 들어 있는 것도 확인했다. 실제 고객 링크를 열어 보지는 않았다. 이 PC에서 다른 작업이 같이 돌면 vitest 작업자가 안 떠 `check:release`가 단위 단계에서 실패할 수 있다(첫 실행 실패, 그 파일만 따로 83개 통과, 다시 돌려 전체 통과).
 - 배경: 착수 전 질문이 제작자 화면·카톡 안내문에만 있고 고객 링크(`/r/[token]`)에는 없었다. 사업계획서 2R의 '정해진 질문지' 비교를 시작하려면 서비스에 있어야 한다. 설계 `docs/superpowers/specs/2026-12-07-link-brief-questions-design.md`(1단계 보여 주기 / 2단계 답 받기). 이번은 1단계만.
 - DB: migration `20261207120000_public_revision_brief_pending`. `get_workspace_revision_view` 반환 열 맨 끝에 `brief_pending text[]`만 더했고, 함수 본문 나머지는 `20261118120000`과 글자 그대로 같다(단위 시험이 대조). 답 받은 시각(`answeredAt`)이 없는 질문의 글만, 일감에 적힌 순서대로, 5개·각 80자, 빈 글·글이 아닌 값은 건너뛴다. `note`·`id`는 내보내지 않는다. 진행 중 일감(켜진 링크)에서만 채우고, 링크를 켠 채 완료한 일감·질문이 없는 옛 일감은 빈 배열이다(받을 자료 `intake_pending`은 완료 일감에도 계산되지만 완료 화면은 그리지 않는다). 시험 `supabase/tests/public_revision_brief_pending.sql`(PGlite, `node scripts/test-native-push-db.mjs`에 넣음). 권한 시험(`rpc_execution_surface.sql`)은 함수 시그니처가 같아 그대로다.
 - 앱: `PublicRevisionSummary.briefPending`(열이 없는 옛 DB·옛 요약 함수면 비워 둠 → 목록 안 그림). 로컬·체험 모드는 `pendingBriefQuestionLabels(job)`(engine.ts, 같은 규칙). 고객 화면은 받을 자료 상자 바로 아래에 같은 클래스(`publicRevisionNextStep publicRevisionIntake`)로 '알려 주실 것' 번호 목록(`ol`)과 "평소 대화창으로 답해 주세요. 답을 받으면 작업자가 이 목록에서 지워요."를 그린다. 비면 안 그리고 완료 화면에도 없다. 번호 목록에 받을 자료 목록과 같은 여백을 주려고 CSS `.publicRevisionIntake ul`을 `:is(ul, ol)`로 넓혔다(새 색·새 부품 없음). 체험(`/demo/r`) 예시 주문에는 질문이 없어 목록이 안 나온다(예시 데이터는 안 바꿈).
@@ -349,9 +371,13 @@
 
 ### 고객 링크 착수 전 질문 (2026-12-07 브랜치 `claude/link-brief-questions`, 설계 `docs/superpowers/specs/2026-12-07-link-brief-questions-design.md`)
 
-1. 1단계(보여 주기) 검토·커밋·PR·병합·배포는 사용자 승인 뒤. 순서는 migration `20261207120000` 먼저 → 앱 배포(반대여도 깨지지 않지만 그동안 질문이 안 보인다). 그 전에 `20261117120000`·`20261118120000`이 운영에 들어갔는지 먼저 확인한다(이 migration은 `20261118120000`의 함수를 바탕으로 다시 만든다).
+1. 1단계(보여 주기)는 2026-12-08 운영에 나갔다(PR #63, Worker `15842f2e`, migration `20261207120000`).
 2. 배포 뒤 시험 계정으로 질문이 있는 일감의 고객 링크를 열어 받을 자료 아래 '알려 주실 것' 목록, '답 받음'을 누르면 빠지는 것, 메모가 안 보이는 것, 완료 화면에 안 나오는 것을 실제로 확인한다.
-3. 다음 작업은 2단계(답 받기): 고객이 링크에서 질문마다 글로 답하고(500자), 새 RPC가 `customerAnswer`·`customerAnsweredAt`·`answeredAt`을 적는다. 남용 방지는 수정 요청과 같은 간격·횟수 제한, 원장 테이블에는 넣지 않음, 제작자 저장 충돌 판정(`isPublicRevisionAppendOnly`)에 '고객 답이 붙었을 뿐' 추가, 제작자 화면에 고객 답·'새 답' 표시, 카톡 안내문에 "링크에서 바로 답하실 수 있어요" 한 줄. 고객 화면 단계 계산(`customer-stage`)에 질문을 넣을지도 이때 다시 본다.
+3. 2단계(답 받기)는 브랜치 `claude/link-brief-answers`에 구현하고 리뷰를 반영해 PR을 올렸다(2026-12-08, 운영 DB 적용·배포 안 함). 병합·운영 DB 적용·배포는 사용자 승인 뒤. 순서는 2단계 migration `20261208120000` → 방침 migration `20261208130000` → 곧바로 앱 배포(방침 migration 뒤 옛 앱은 beta.6을 보내 새 가입자 동의가 막히므로 앱을 바로 내보낸다. 앱이 먼저면 고객 화면은 '지원 안 함'으로 대화창 안내에 머문다).
+- **12-08 main `3930e03` 위 재확인·독립 검증**: `npm test` 179파일·1,742개, DB 시험(26개 권한 포함), typecheck, lint 오류 0, `audit:prod` 0건. 로컬 모드 운영 빌드를 창 없는 브라우저로 PC·390폭 26항목 통과(답 보내기 → 목록에서 빠짐 → 제작자 화면 표시 → '답 받음' 풀면 다시 답해 덮어씀, 메모 안 샘, 가로 넘침 없음). 별도 검증자 판정 '병합해도 됨', 낮은 지적 5개는 안 고쳤다: ① 토큰을 바꾼 뒤 옛 토큰 거절은 코드만 있고 이 함수 전용 시험이 없다 ② 동시 제출·잠금 순서는 PGlite가 연결 하나라 실제로 못 돌려 봤다 ③ 기록 테이블 `request_hash`가 질문·답 글의 해시라 답을 지워도 30일 남는다(짧은 답은 대조로 추정 가능, 방침 '지우면 그때 삭제'와 엄밀히 어긋남) → **12-09 사용자 결정 '해시에서 답 글 빼기'로 고침**: 해시를 질문 글로만 만든다. 같은 키로 질문 묶음이 다르면 전처럼 `idempotency_conflict`, 같은 질문에 답만 바꿔 보내면 충돌 대신 처음 결과를 돌려주고 다시 적지 않는다(앱은 답이 바뀌면 새 키를 쓰므로 앱 동작은 그대로). 질문 글의 해시는 30일 남는다. 그래서 '답이 바뀌면 새 키'라는 앱 규칙이 고친 답을 지키는 유일한 장치라 시험을 더했다(`public-revision-form-hosted.test.tsx`). 12-09 검증자가 따로 알린 것(이번 변경 전부터 있던 것, 안 고침): 작업 문서 저장 기록 `workspace_save_requests.request_hash`는 문서 전체의 해시라, 고객 답이 든 문서를 저장하면 답이 섞인 해시가 30일 남는다(문서 전체라 답을 거꾸로 맞히기는 사실상 어렵다) ④ 폭 없는 공백만 적으면 화면은 통과하고 서버가 거절하는데 안내가 '500자까지'로 뜬다 ⑤ 옛 앱에서 같은 질문에 '답 받음'을 누르는 순간 고객 답이 들어오면 자동 저장이 멈춘다(새로고침하면 풀림, 자료는 안 잃음).
+- **배포 순서 주의**: 꼭 DB(migration 2개) 먼저 → 곧바로 앱. 앱이 먼저 나가면 기존 계정이 모두 beta.7 다시 동의 화면을 보는데 DB가 beta.7을 몰라 동의 저장이 거절돼 앱을 못 쓴다.
+4. 답 제출 기록(위 ③)은 12-09 사용자 결정으로 해시에서 답 글을 뺐다(끝). 고객 화면 단계 계산(`customer-stage`)에 질문을 넣을지는 아직 안 봤다.
+5. 2단계 배포 뒤 시험 계정으로: 고객 링크에서 답 보내기 → 작업자 화면에 "고객이 링크에서 답함" → '답 받음'을 풀면 고객 링크에 다시 보이고 다시 답하면 덮어씀 → 작업자가 저장하는 중에 고객이 답해도 둘 다 남는지(저장 충돌) → 3초 안 두 번째 보내기는 "요청이 너무 빨라요" → '새 답' 칩이 일감 목록·일감 화면에 떴다가 보고 나면 사라지는지 → '답 지우기' 뒤 다른 기기에서도 답이 안 되살아나는지 → 기존 계정에 beta.7 다시 동의 화면을 실제로 확인한다. 로그인 모드(운영 DB)로는 아직 한 번도 안 봤다.
 
 ### 직접 적은 요청 고객 화면 배포 (2026-11-18 브랜치 `claude/manual-requests-customer-view`)
 

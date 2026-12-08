@@ -1,0 +1,29 @@
+{
+  "_about": "착수 전 질문·고객 답 다듬기 입력 표. JS(src/lib/domain/brief-text.test.ts)와 SQL(scripts/test-native-push-db.mjs → ilgam_private 함수)이 같은 기대값을 쓴다. 글 대신 {text, times, before, after}면 text를 times번 이어 붙이고 앞뒤에 before·after를 붙인 글이다. 답의 expected가 빈 글이면 보이는 글자가 없어 거절되는 답이다. codePoints는 다듬은 답의 글자 수(코드포인트, 서버 char_length와 같음)다.",
+  "answers": [
+    { "name": "앞뒤 보통 공백", "input": "  예약 받기  ", "expected": "예약 받기", "codePoints": 5 },
+    { "name": "앞뒤 탭·줄바꿈", "input": "\n\t예약\r\n", "expected": "예약", "codePoints": 2 },
+    { "name": "가운데 줄바꿈은 둔다", "input": "줄\n바꿈\n\n유지", "expected": "줄\n바꿈\n\n유지", "codePoints": 8 },
+    { "name": "가운데 NBSP는 둔다", "input": "가 나", "expected": "가 나", "codePoints": 3 },
+    { "name": "NBSP·전각 공백·폭 없는 공백뿐", "input": " 　​", "expected": "", "codePoints": 0 },
+    { "name": "한글 채움 문자뿐", "input": "ㅤㅤﾠᅟᅠ", "expected": "", "codePoints": 0 },
+    { "name": "앞뒤 BOM·단어 결합 방지·폭 없는 결합", "input": "﻿⁠ 답 ‍", "expected": "답", "codePoints": 1 },
+    { "name": "그 밖의 유니코드 공백뿐", "input": "\u000B\f\u0085­͏ ᠎   ‌    ⁡⁤", "expected": "", "codePoints": 0 },
+    { "name": "글 방향 제어 문자를 지운다", "input": "‮거꾸로‬", "expected": "거꾸로", "codePoints": 3 },
+    { "name": "가운데 글 방향 제어 문자도 지운다", "input": "앞⁦가운데⁩뒤‪‫‭⁧⁨", "expected": "앞가운데뒤", "codePoints": 5 },
+    { "name": "글 방향 제어 문자뿐", "input": "‪‫‬‭‮⁦⁧⁨⁩", "expected": "", "codePoints": 0 },
+    { "name": "글 방향 제어 문자를 지운 뒤 앞뒤 공백도 뺀다", "input": "‪  답  ‬", "expected": "답", "codePoints": 1 },
+    { "name": "이모지 하나", "input": "😀", "expected": "😀", "codePoints": 1 },
+    { "name": "피부색 이모지는 두 글자", "input": " 👍🏽 ", "expected": "👍🏽", "codePoints": 2 },
+    { "name": "이모지 500개는 500자", "input": { "text": "😀", "times": 500, "before": " ", "after": " " }, "expected": { "text": "😀", "times": 500 }, "codePoints": 500 },
+    { "name": "한글 501자는 501자", "input": { "text": "나", "times": 501 }, "expected": { "text": "나", "times": 501 }, "codePoints": 501 }
+  ],
+  "questions": [
+    { "name": "앞뒤 보통 공백", "input": "  하고 싶은 일은?  ", "label": "하고 싶은 일은?", "key": "하고 싶은 일은?" },
+    { "name": "90자 질문은 80자", "input": { "text": "가", "times": 90, "before": " ", "after": " " }, "label": { "text": "가", "times": 80 }, "key": { "text": "가", "times": 80 } },
+    { "name": "80째 글자가 공백이면 화면 글 끝에 공백이 남고 맞춰 보는 값은 한 번 더 다듬는다", "input": { "text": "가", "times": 79, "after": " 나나나" }, "label": { "text": "가", "times": 79, "after": " " }, "key": { "text": "가", "times": 79 } },
+    { "name": "1단계 서버처럼 탭은 빼지 않는다", "input": "\t탭 질문\t", "label": "\t탭 질문\t", "key": "\t탭 질문\t" },
+    { "name": "이모지 85개는 80개(코드포인트)", "input": { "text": "😀", "times": 85 }, "label": { "text": "😀", "times": 80 }, "key": { "text": "😀", "times": 80 } },
+    { "name": "공백뿐인 질문은 빈 글", "input": "   ", "label": "", "key": "" }
+  ]
+}

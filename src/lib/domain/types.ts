@@ -48,14 +48,37 @@ export interface IntakeItem {
   receivedAt?: string;
 }
 
-/** 일감마다 복사되는 '착수 전 질문' 하나. 답은 고객이 평소 대화창으로 보내고, 작업자는 받았다고 체크만 한다. */
+/**
+ * 일감마다 복사되는 '착수 전 질문' 하나. 고객은 평소 대화창으로 답하거나 고객 링크에서 바로 답한다.
+ * 대화창 답은 작업자가 받았다고 체크만 하고, 링크 답은 서버(submit_workspace_brief_answers)가 아래 고객 답 칸과 answeredAt을 함께 적는다.
+ */
 export interface BriefQuestion {
   id: string;
   question: string;
   answeredAt?: string;
   /** 작업자가 남기는 한 줄 메모(선택). 작업자 문서에만 있고 고객 화면으로 나가지 않는다. */
   note?: string;
+  /** 고객이 링크에서 보낸 답(500자까지). 작업자는 고쳐 쓰지 않고 읽거나 '답 지우기'로 지운다. '답 받음'을 풀어도 남고, 고객이 다시 답하면 덮어쓴다. */
+  customerAnswer?: string;
+  /** 고객이 링크에서 답을 보낸 시각. 보낼 때 answeredAt도 같은 시각으로 적힌다. */
+  customerAnsweredAt?: string;
+  /** 제작자가 일감 화면에서 이 답을 본 때의 customerAnsweredAt. 이보다 늦은 답(고객이 다시 답함)은 다시 '새 답'이다. 제작자만 쓴다. */
+  customerAnswerSeenAt?: string;
+  /** 제작자가 '답 지우기'로 지운 고객 답의 customerAnsweredAt(답 글은 남기지 않음). 합치기가 서버에 남은 같은 답을 되살리지 않게 하는 표시다. */
+  clearedCustomerAnsweredAt?: string;
 }
+
+/** 고객 링크에서 보낸 답 하나. 질문 id는 고객에게 내보내지 않으므로 고객 화면에 보인 질문 글로 찾는다. */
+export interface BriefAnswerInput {
+  question: string;
+  answer: string;
+}
+
+/**
+ * 고객 링크 답 보내기 결과. answered: 실제로 적은 개수(못 찾은 질문은 건너뜀).
+ * unsupported: 서버가 아직 답 받기를 모른다(답 받기 함수가 없는 옛 DB). 화면은 대화창 안내로 되돌아간다.
+ */
+export type BriefAnswerResult = { status: "ok"; answered: number } | { status: "unsupported" };
 
 export interface OptionTemplate {
   id: string;
