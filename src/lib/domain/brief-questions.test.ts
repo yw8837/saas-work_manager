@@ -5,9 +5,11 @@ import {
   composeJob,
   DEFAULT_BRIEF_QUESTIONS,
   normalizeBriefQuestions,
+  pendingBriefQuestionLabels,
   pendingBriefQuestions,
   setBriefQuestionNote,
   toggleBriefQuestion,
+  type Job,
   type PackageTemplate,
 } from "@/lib/domain";
 
@@ -64,5 +66,43 @@ describe("착수 전 질문", () => {
     expect(setBriefQuestionNote(long, "job_b_brief_2", "  ").briefQuestions?.[1]).toEqual({ id: "job_b_brief_2", question: "참고 예시는?" });
     expect(setBriefQuestionNote(base, "없는_질문", "메모")).toBe(base);
     expect(toggleBriefQuestion(base, "없는_질문")).toBe(base);
+  });
+
+  // 2026-12-07: 고객 링크(로컬·체험 모드)에 보일 남은 질문. 서버 get_workspace_revision_view의 brief_pending과 같은 규칙이다.
+  it("고객 링크용 남은 질문은 답 안 받은 질문 글만 순서대로 5개·각 80자까지, 메모·빈 글·글이 아닌 값은 뺀다", () => {
+    const current = {
+      briefQuestions: [
+        { id: "q1", question: "첫 질문", note: "작업자만 보는 메모" },
+        { id: "q2", question: "답 받은 질문", answeredAt: "2026-11-02T02:00:00.000Z" },
+        { id: "q3", question: "   " },
+        { id: "q4", question: 7 },
+        { id: "q5", question: ` ${"가".repeat(90)} ` },
+        { id: "q6", question: "셋째" },
+        { id: "q7", question: "넷째", answeredAt: "" },
+        { id: "q8", question: "다섯째" },
+        { id: "q9", question: "여섯째" },
+      ],
+    } as unknown as Pick<Job, "briefQuestions">;
+    const labels = pendingBriefQuestionLabels(current);
+    expect(labels).toEqual(["첫 질문", "가".repeat(80), "셋째", "넷째", "다섯째"]);
+    expect(JSON.stringify(labels)).not.toMatch(/메모|q1|답 받은/);
+  });
+
+  it("답 받음을 체크하면 고객 링크용 남은 질문에서도 빠지고, 질문이 없는 옛 일감은 빈 목록이다", () => {
+    expect(pendingBriefQuestionLabels(job())).toEqual(["하고 싶은 일은?", "참고 예시는?"]);
+    expect(pendingBriefQuestionLabels(toggleBriefQuestion(job(), "job_b_brief_1"))).toEqual(["참고 예시는?"]);
+    expect(pendingBriefQuestionLabels(job({ briefQuestions: undefined }))).toEqual([]);
+  });
+
+  it("답 받은 시각이 글이 아닌 값(false·0)이어도 서버처럼 답 받은 것으로 본다", () => {
+    const current = {
+      briefQuestions: [
+        { id: "a", question: "거짓 값", answeredAt: false },
+        { id: "b", question: "숫자 값", answeredAt: 0 },
+        { id: "c", question: "빈 글", answeredAt: "" },
+        { id: "d", question: "없음", answeredAt: null },
+      ],
+    } as unknown as Pick<Job, "briefQuestions">;
+    expect(pendingBriefQuestionLabels(current)).toEqual(["빈 글", "없음"]);
   });
 });

@@ -122,4 +122,44 @@ describe("PublicRevisionForm 로컬 모드 안내", () => {
     expect(screen.getByLabelText("수정 요청 내용")).toBeInTheDocument();
     expect(screen.queryByTestId("revision-link-note")).not.toBeInTheDocument();
   });
+
+  // 2026-12-07: 로컬 모드도 서버와 같은 규칙(답 안 받은 것만·순서·5개·80자)으로 남은 착수 전 질문을 보인다.
+  it("진행 중인 일감에는 답 안 받은 착수 전 질문만 '알려 주실 것'으로 보이고, 작업자 메모는 화면 어디에도 없다", () => {
+    const job = {
+      ...seed.jobs[0],
+      revisionPortalToken: "token_brief",
+      revisionPortalEnabled: true,
+      status: "active" as const,
+      briefQuestions: [
+        { id: "b1", question: "하고 싶은 일은?", note: "작업자만 보는 메모" },
+        { id: "b2", question: "참고 예시는?", answeredAt: "2026-11-02T02:00:00.000Z", note: "답 받은 메모" },
+        { id: "b3", question: "꼭 넣을 것은?" },
+      ],
+    };
+    mountWith([job], "token_brief");
+
+    const brief = screen.getByTestId("revision-brief-pending");
+    expect(within(brief).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["하고 싶은 일은?", "꼭 넣을 것은?"]);
+    expect(document.body).not.toHaveTextContent(/작업자만 보는 메모|답 받은 메모|참고 예시는\?/);
+  });
+
+  it("질문을 모두 답 받았거나 질문이 없는 옛 일감이면 '알려 주실 것'을 그리지 않는다", () => {
+    const answered = {
+      ...seed.jobs[0],
+      revisionPortalToken: "token_answered",
+      revisionPortalEnabled: true,
+      status: "active" as const,
+      briefQuestions: [{ id: "b1", question: "하고 싶은 일은?", answeredAt: "2026-11-02T02:00:00.000Z" }],
+    };
+    const first = mountWith([answered], "token_answered");
+    expect(screen.getByLabelText("수정 요청 내용")).toBeInTheDocument();
+    expect(screen.queryByTestId("revision-brief-pending")).not.toBeInTheDocument();
+    first.unmount();
+
+    const legacy = { ...seed.jobs[0], revisionPortalToken: "token_legacy", revisionPortalEnabled: true, status: "active" as const };
+    delete legacy.briefQuestions;
+    mountWith([legacy], "token_legacy");
+    expect(screen.getByLabelText("수정 요청 내용")).toBeInTheDocument();
+    expect(screen.queryByTestId("revision-brief-pending")).not.toBeInTheDocument();
+  });
 });

@@ -6,7 +6,7 @@ import { Info, RotateCcw } from "lucide-react";
 
 import { PublicRevisionView } from "@/components/public-revision-view";
 import { customerProgressOf, customerRequestsOf, customerStageOf } from "@/lib/domain/customer-stage";
-import { pendingIntakeLabels } from "@/lib/domain";
+import { pendingBriefQuestionLabels, pendingIntakeLabels } from "@/lib/domain";
 import {
   createCustomerDemoState,
   SAMPLE_WORKER_NAME,
@@ -92,6 +92,7 @@ export function CustomerRevisionDemo({ initialState }: { initialState?: Customer
       packageName={view.packageName}
       revision={view.revision}
       intakePending={pendingIntakeLabels(state.order)}
+      briefPending={pendingBriefQuestionLabels(state.order)}
       workerName={SAMPLE_WORKER_NAME}
       dueLabel={`${view.daysLeft}일 남음`}
       stage={customerStageOf(state.order)}

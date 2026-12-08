@@ -226,6 +226,8 @@ export type PublicRevisionViewProps = {
   revision: { included: number; used: number; remaining: number; pending?: number };
   /** 작업자가 정한 '시작 전 받을 자료' 중 아직 받지 못한 것의 이름. 없으면 그리지 않는다. */
   intakePending?: string[];
+  /** 착수 전 질문 중 아직 답을 받지 못한 것의 질문 글. 없거나 모르면(옛 서버) 그리지 않는다. 작업자 메모는 받지 않는다. */
+  briefPending?: string[];
   /** 작업자(가게) 이름. 서버가 내려 주지 않는 실제 링크에서는 비워 둔다. */
   workerName?: string;
   /** 마감 표시(예: "11월 6일 · 7일 남음"). 모르면 비워 둔다. */
@@ -259,6 +261,7 @@ export function PublicRevisionView({
   packageName,
   revision,
   intakePending,
+  briefPending,
   workerName,
   dueLabel,
   stage,
@@ -392,6 +395,16 @@ export function PublicRevisionView({
                   {intakePending.map((label, index) => <li key={`${index}-${label}`}>{label}</li>)}
                 </ul>
                 <p>평소 대화창으로 보내 주세요. 받으면 작업자가 이 목록에서 지워요.</p>
+              </div>
+            )}
+            {/* 착수 전 질문 중 아직 답을 받지 못한 것. 제목은 카톡 안내문의 [알려 주실 것]과 같은 말, 모양은 받을 자료와 같다. */}
+            {briefPending && briefPending.length > 0 && (
+              <div className="publicRevisionNextStep publicRevisionIntake" data-testid="revision-brief-pending">
+                <strong>알려 주실 것</strong>
+                <ol>
+                  {briefPending.map((question, index) => <li key={`${index}-${question}`}>{question}</li>)}
+                </ol>
+                <p>평소 대화창으로 답해 주세요. 답을 받으면 작업자가 이 목록에서 지워요.</p>
               </div>
             )}
 

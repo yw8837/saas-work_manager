@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PublicRevisionForm } from "./public-revision-form";
@@ -175,6 +175,45 @@ describe("PublicRevisionForm 운영 모드", () => {
     render(<PublicRevisionForm token={"a".repeat(43)} />);
 
     expect(await screen.findByTestId("revision-link-note")).toHaveTextContent("작업자가 새 링크를 보내기 전까지 이 링크를 계속 쓰시면 돼요. 평소 대화창으로 말씀하신 요청도 작업자가 여기에 함께 기록해요.");
+  });
+
+  // 2026-12-07: 서버(brief_pending)가 준 남은 착수 전 질문을 받을 자료 아래에 보인다.
+  it("서버가 준 남은 질문을 받을 자료 아래 '알려 주실 것'으로 보여 준다", async () => {
+    vi.mocked(useWorkspace).mockReturnValue({ jobs: [], settings: {}, hydrated: true, recordPublicRevision: vi.fn() } as unknown as ReturnType<typeof useWorkspace>);
+    summaryMock.mockResolvedValueOnce({ ...base, used: 0, remaining: 3, pending: 0, requests: [], intakePending: ["소개 글"], briefPending: ["하고 싶은 일은?", "참고 예시는?"] });
+
+    render(<PublicRevisionForm token={"a".repeat(43)} />);
+
+    const brief = await screen.findByTestId("revision-brief-pending");
+    expect(screen.getByTestId("revision-intake-pending").nextElementSibling).toBe(brief);
+    expect(brief).toHaveTextContent("알려 주실 것");
+    expect(within(brief).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["하고 싶은 일은?", "참고 예시는?"]);
+  });
+
+  it("옛 서버라 남은 질문을 모르거나 비어 있으면 그 목록 없이 그린다", async () => {
+    vi.mocked(useWorkspace).mockReturnValue({ jobs: [], settings: {}, hydrated: true, recordPublicRevision: vi.fn() } as unknown as ReturnType<typeof useWorkspace>);
+    summaryMock.mockResolvedValueOnce({ ...base, used: 0, remaining: 3, pending: 0, requests: [] });
+
+    const first = render(<PublicRevisionForm token={"a".repeat(43)} />);
+    expect(await screen.findByLabelText("수정 요청 내용")).toBeInTheDocument();
+    expect(screen.queryByTestId("revision-brief-pending")).not.toBeInTheDocument();
+    first.unmount();
+
+    summaryMock.mockResolvedValueOnce({ ...base, used: 0, remaining: 3, pending: 0, requests: [], briefPending: [] });
+    render(<PublicRevisionForm token={"a".repeat(43)} />);
+    expect(await screen.findByLabelText("수정 요청 내용")).toBeInTheDocument();
+    expect(screen.queryByTestId("revision-brief-pending")).not.toBeInTheDocument();
+  });
+
+  it("완료된 일감은 서버가 질문을 보내도 완료 화면에 그리지 않는다", async () => {
+    vi.mocked(useWorkspace).mockReturnValue({ jobs: [], settings: {}, hydrated: true, recordPublicRevision: vi.fn() } as unknown as ReturnType<typeof useWorkspace>);
+    summaryMock.mockResolvedValueOnce({ ...base, used: 1, remaining: 2, pending: 0, jobStatus: "completed", requests: [], briefPending: ["하고 싶은 일은?"] });
+
+    render(<PublicRevisionForm token={"a".repeat(43)} />);
+
+    expect(await screen.findByRole("heading", { name: "작업이 완료됐어요" })).toBeInTheDocument();
+    expect(screen.queryByTestId("revision-brief-pending")).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("하고 싶은 일은?");
   });
 
   // Codex 4차 P2: 링크를 연 사이 작업자가 다른 요청을 '수정 완료'하면, 처음 읽은 값으로 계산한 숫자가 서버와 어긋난다.
