@@ -300,6 +300,25 @@ describe("PublicRevisionForm 운영 모드", () => {
     expect(answerMock.mock.calls[1][1].idempotencyKey).toBe(answerMock.mock.calls[0][1].idempotencyKey);
   });
 
+  // 서버는 같은 키·같은 질문에 답만 바뀐 요청을 처음 결과로 돌려주고 다시 적지 않는다(요청 해시가 질문 글로만 만들어짐).
+  // 그래서 답을 고쳤으면 반드시 새 키로 보내야 고친 답이 적힌다.
+  it("보내기가 실패한 뒤 답을 고쳐 다시 보내면 새 중복 방지 키를 쓴다", async () => {
+    vi.mocked(useWorkspace).mockReturnValue({ jobs: [], settings: {}, hydrated: true, recordPublicRevision: vi.fn() } as unknown as ReturnType<typeof useWorkspace>);
+    summaryMock.mockResolvedValue({ ...base, used: 0, remaining: 3, pending: 0, requests: [], briefPending: ["하고 싶은 일은?"] });
+    answerMock.mockRejectedValueOnce(new Error("답을 보내지 못했어요. 링크 상태를 확인하고 다시 보내 주세요."));
+    answerMock.mockResolvedValueOnce({ status: "ok", answered: 1 });
+
+    render(<PublicRevisionForm token={"a".repeat(43)} />);
+    fireEvent.change(await screen.findByLabelText("하고 싶은 일은?"), { target: { value: "예약 받기" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("답을 보내지 못했어요.");
+    fireEvent.change(screen.getByLabelText("하고 싶은 일은?"), { target: { value: "예약과 소개" } });
+    fireEvent.click(screen.getByRole("button", { name: "답 보내기" }));
+    await waitFor(() => expect(answerMock).toHaveBeenCalledTimes(2));
+    expect(answerMock.mock.calls[1][1].answers).toEqual([{ question: "하고 싶은 일은?", answer: "예약과 소개" }]);
+    expect(answerMock.mock.calls[1][1].idempotencyKey).not.toBe(answerMock.mock.calls[0][1].idempotencyKey);
+  });
+
   it("DB에 답 받기 함수가 아직 없으면 보내기를 거두고, 쓴 답을 읽기 전용으로 보여 주며 대화창으로 보내 달라고 한다", async () => {
     vi.mocked(useWorkspace).mockReturnValue({ jobs: [], settings: {}, hydrated: true, recordPublicRevision: vi.fn() } as unknown as ReturnType<typeof useWorkspace>);
     summaryMock.mockResolvedValue({ ...base, used: 0, remaining: 3, pending: 0, requests: [], briefPending: ["하고 싶은 일은?"] });

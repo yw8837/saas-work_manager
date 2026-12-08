@@ -25,7 +25,8 @@
 --        빠른 연속 제출이 작업자 문서 잠금을 잡고 늘어서지 않게 한다. 같은 키 재전송은 통과해 6)에서 처음 결과를 받는다.
 --   3) 작업 문서 잠금(for update) → 4) 포털 다시 잠금 → 5) 일감: 같은 토큰·진행 중(active, 상태 값이 없으면 어긴 것으로 본다)·링크 켜짐.
 --      2~5를 어기면 22023 invalid_revision_link(수정 요청과 같은 오류 이름).
---   6) 같은 중복 방지 키가 이 포털에 있으면 처음 결과(적은 개수·시각)를 그대로 돌려준다. 내용이 다르면 23505 idempotency_conflict.
+--   6) 같은 중복 방지 키가 이 포털에 있으면 처음 결과(적은 개수·시각)를 그대로 돌려준다. 질문 묶음이 다르면 23505 idempotency_conflict
+--      (요청 해시는 질문 글로만 만든다. 같은 질문에 답만 바꿔 보내면 충돌이 아니라 처음 결과를 돌려주고 다시 적지 않는다).
 --   7) 횟수 제한: 앞 제출 뒤 3초, 지난 1시간 20번, 서울 날짜 하루 100번(수정 요청과 같은 값). 넘으면 P0001 rate_limited.
 --      하루 횟수는 그날 서울 0시~다음 0시의 submitted_at 범위로 세서 (portal_id, submitted_at) 인덱스를 쓴다.
 --   8) 적기. 하나 이상 적었으면 일감 updatedAt·문서 document_version(+1)·updated_at을 수정 요청처럼 올린다. 0개면 문서를 건드리지 않는다.
@@ -33,7 +34,7 @@
 --   (수정 요청 한도를 깎아 먹지 않게). 대신 새 기록 테이블 workspace_brief_answer_submissions의 행으로 센다(0개를 적은 제출도 한 번).
 --   문서 잠금이 같은 작업자의 제출을 한 줄로 세우므로 세고 넣는 사이에 끼어드는 제출은 없다.
 --   원장 테이블 workspace_revision_requests에는 넣지 않는다(새 요청 푸시 알림 트리거가 걸려 있다).
---   기록 테이블에는 답 글을 두지 않는다(답은 작업 문서에만 있다). 요청 해시·적은 개수·문서 버전·시각만 둔다.
+--   기록 테이블에는 답 글을 두지 않는다(답은 작업 문서에만 있다). 요청 해시(질문 글로만 만들고 답 글은 넣지 않는다)·적은 개수·문서 버전·시각만 둔다.
 --   포털을 지우면(일감 삭제 정리 트리거, 계정 삭제 → profiles → 포털) 기록도 함께 지워진다(포털 복합 외래키 on delete cascade).
 --   profiles를 직접 가리키는 외래키는 두지 않는다(계정 삭제 때 두 갈래 연쇄 삭제가 서로 잠금을 기다리지 않게 한 갈래로만 지운다).
 --   30일 지난 기록은 workspace_save_requests와 같은 방식(넣을 때마다 문장 단위 트리거가 한 번에 1만 줄까지)으로 지운다.
@@ -219,12 +220,10 @@ begin
   end if;
 
   v_hash := encode(extensions.digest(p_token, 'sha256'), 'hex');
-  -- 다듬은 질문·답을 보낸 순서대로 묶어 해시한다. 같은 키로 다른 내용을 보내면 충돌로 알린다.
+  -- 질문 글만 보낸 순서대로 묶어 해시한다. 답 글은 해시에 넣지 않는다(답을 지운 뒤에도 기록 테이블에 답의 흔적이 남지 않게).
+  -- 같은 키로 다른 질문 묶음을 보내면 충돌로 알리고, 같은 질문에 답만 바꿔 보내면 처음 결과를 그대로 돌려준다(다시 적지 않음).
   select encode(extensions.digest(
-    jsonb_agg(jsonb_build_array(
-      ilgam_private.brief_question_key(entry ->> 'question'),
-      ilgam_private.brief_answer_text(entry ->> 'answer')
-    ) order by position)::text,
+    jsonb_agg(ilgam_private.brief_question_key(entry ->> 'question') order by position)::text,
     'sha256'
   ), 'hex')
   into v_request_hash

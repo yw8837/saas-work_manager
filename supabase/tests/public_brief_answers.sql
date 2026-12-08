@@ -4,7 +4,7 @@
 -- 3) 없는 질문·이미 답 받은 질문은 조용히 건너뛰고 실제로 적은 개수를 돌려준다(전부 못 찾으면 0, 문서는 그대로).
 -- 4) 입력 모양이 틀리면(배열 아님·빈 배열·5개 초과·빈 답·500자 초과·글이 아닌 답·키 없음) invalid_brief_answers.
 -- 5) 꺼진 링크·없는 토큰·끝난 일감은 invalid_revision_link.
--- 6) 같은 중복 방지 키는 한 번만 적고 처음 결과를 돌려준다. 내용이 다르면 idempotency_conflict.
+-- 6) 같은 중복 방지 키는 한 번만 적고 처음 결과를 돌려준다. 질문 묶음이 다르면 idempotency_conflict, 답만 다르면 처음 결과(해시는 질문 글로만).
 -- 7) 횟수 제한(3초 간격·시간당 20·하루 100)은 답 제출만 따로 세고, 수정 요청 카운터(포털)는 쓰지도 읽지도 않는다.
 -- 8) 원장 테이블(workspace_revision_requests) 행 수는 바뀌지 않는다(푸시 알림 트리거가 걸려 있다).
 -- 9) 제작자가 '답 받음'을 풀면 다시 답할 수 있고 새 답이 덮어쓴다. 일감을 지우면 답 제출 기록도 함께 지워진다.
@@ -271,7 +271,7 @@ begin
     where document.owner_id = v_owner and job ->> 'id' = 'job-done';
     if v_job -> 'briefQuestions' <> v_questions then raise exception 'completed_job_changed'; end if;
 
-    -- 6) 같은 키로 다시 보내면 처음 결과를 돌려주고 다시 적지 않는다(3초 안이어도 거절하지 않음). 내용이 다르면 충돌.
+    -- 6) 같은 키로 다시 보내면 처음 결과를 돌려주고 다시 적지 않는다(3초 안이어도 거절하지 않음). 질문 묶음이 다르면 충돌.
     select * into replay from public.submit_workspace_brief_answers(token_brief, jsonb_build_array(
       jsonb_build_object('question', '하고 싶은 일은?', 'answer', '  예약 받기  '),
       jsonb_build_object('question', repeat('가', 80), 'answer', repeat('나', 500))
@@ -283,9 +283,30 @@ begin
     if (select count(*) from public.workspace_brief_answer_submissions as submission where submission.idempotency_key = v_key) <> 1 then
       raise exception 'idempotent_replay_recorded_again';
     end if;
+    -- 같은 키·같은 질문 묶음에 답만 바꿔 보내면 충돌이 아니라 처음 결과를 돌려주고 다시 적지 않는다(해시에 답 글이 없다).
+    select * into replay from public.submit_workspace_brief_answers(token_brief, jsonb_build_array(
+      jsonb_build_object('question', '하고 싶은 일은?', 'answer', '바꿔 보낸 답'),
+      jsonb_build_object('question', repeat('가', 80), 'answer', '둘째도 바꿈')
+    ), v_key);
+    if replay.answered is distinct from 2 then raise exception 'answer_only_replay_mismatch: %', to_jsonb(replay); end if;
+    if (select document.document_version from public.workspace_documents as document where document.owner_id = v_owner) <> v_version then
+      raise exception 'answer_only_replay_wrote_again';
+    end if;
+    if exists (
+      select 1 from public.workspace_documents as document
+      where document.owner_id = v_owner and document.state::text like '%바꿔 보낸 답%'
+    ) then
+      raise exception 'answer_only_replay_overwrote';
+    end if;
+    -- 기록의 해시는 질문 글로만 만든 값과 같다(답 글이 들어가지 않는다).
+    if (select submission.request_hash from public.workspace_brief_answer_submissions as submission where submission.idempotency_key = v_key)
+      is distinct from encode(extensions.digest(jsonb_build_array('하고 싶은 일은?', repeat('가', 80))::text, 'sha256'), 'hex') then
+      raise exception 'request_hash_not_question_only';
+    end if;
+    -- 같은 키로 다른 질문 묶음을 보내면 충돌.
     begin
       perform * from public.submit_workspace_brief_answers(token_brief, jsonb_build_array(
-        jsonb_build_object('question', '하고 싶은 일은?', 'answer', '다른 답')
+        jsonb_build_object('question', '다섯째', 'answer', '다른 답')
       ), v_key);
       raise exception 'idempotency_conflict_not_raised';
     exception when others then
