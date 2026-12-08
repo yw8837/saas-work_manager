@@ -29,12 +29,32 @@
 - 카톡 안내문(`startChecklistLines`)은 1단계에서 바꾸지 않는다(링크에서 답할 수 있게 되는 2단계에서 한 줄 더한다).
 - 고객 화면 단계 계산(`customer-stage`)은 바꾸지 않는다(내 결정: 질문이 남았다고 '자료 받는 중'으로 묶지 않는다. 2단계에서 다시 본다).
 
-## 2단계: 답 받기 (다음 PR)
+## 2단계: 답 받기 (2026-12-08 구현·같은 날 보안·코드 리뷰 반영, 브랜치 `claude/link-brief-answers`, 커밋·운영 DB 적용·배포 안 함)
 
-- 고객이 질문마다 글로 답(500자까지)하고 보낸다. 새 RPC가 문서의 그 질문에 `customerAnswer`·`customerAnsweredAt`을 적고 `answeredAt`을 채운다. 제작자가 '답 받음'을 풀면 다시 답할 수 있다.
-- 남용 방지는 수정 요청과 같은 간격·횟수 제한. 원장 테이블(`workspace_revision_requests`)에는 넣지 않는다(푸시 트리거가 걸려 있다).
-- 제작자 저장 충돌: "고객 요청이 덧붙었을 뿐" 판정(`isPublicRevisionAppendOnly`)에 "고객 답이 붙었을 뿐"을 더한다.
-- 제작자 화면: 질문 아래 고객 답과 "새 답" 표시. 카톡 안내문에 "링크에서 바로 답하실 수 있어요" 한 줄.
+- DB: migration `20261208120000_public_brief_answers`(운영 미적용). 익명 실행 함수 `submit_workspace_brief_answers(p_token text, p_answers jsonb, p_idempotency_key uuid)` → `(answered integer, submitted_at timestamptz)`. `security definer`, `search_path = ''`, public 회수 뒤 anon·authenticated·service_role 실행. 중복 방지 키는 수정 요청 함수와 같게 uuid로 했다.
+  - `p_answers`: `[{ "question": "<고객 화면에 보인 질문 글>", "answer": "<답>" }]` 1~5개.
+  - 다듬기 규칙(앱 `engine.ts`와 같고, 같은 입력 표 `supabase/tests/brief_text_cases.json`을 JS 시험 `brief-text.test.ts`와 SQL 시험 `scripts/test-native-push-db.mjs`가 함께 쓴다):
+    - 질문: 1단계 `brief_pending`이 화면에 보내는 글은 `left(btrim(글), 80)`(보통 공백만 빼고 80자, 80째가 공백이면 끝에 공백이 남음). 1단계 함수는 고치지 않고, 앱 `briefQuestionLabel`을 이 규칙에 맞췄다. 맞춰 볼 때는 `ilgam_private.brief_question_key` = `btrim(left(btrim(글), 80))`을 일감 질문과 보낸 글 양쪽에 쓴다(앱 `briefQuestionKey`).
+    - 답: `ilgam_private.brief_answer_text` = 글 방향 제어 문자(U+202A~U+202E, U+2066~U+2069)를 지우고 앞뒤의 보이지 않는 글자(탭·줄바꿈·공백류·NBSP·전각 공백·폭 없는 공백·한글 채움 문자 등)를 뺀다. 빈 글이면(보이는 글자가 없으면) 거절(앱 `briefAnswerText`).
+    - 글자 수는 코드포인트(`char_length`, 앱은 `Array.from`). 이모지 하나가 한 글자다.
+  - 검사 순서: 입력 모양(토큰 모양, 키 있음, 배열 1~5개, 항목마다 객체·질문 글 200자까지·답 글은 다듬은 뒤 1~500자, 어기면 `invalid_brief_answers`) → 켜진 포털 → 잠금 없는 사전 검사(3초 안 제출 기록이 있고 같은 키 기록이 없으면 문서를 잠그기 전에 `rate_limited`, 같은 키 재전송은 통과) → 문서 잠금 → 포털 다시 잠금 → 일감(같은 토큰·진행 중·링크 켜짐, 상태 값이 없어도 어긴 것으로 봄(`is distinct from`), 어기면 `invalid_revision_link`) → 같은 키면 처음 결과를 그대로(내용이 다르면 `idempotency_conflict`) → 횟수 제한(`rate_limited`) → 적기.
+  - 질문 찾기: 질문 id는 고객에게 내보내지 않으므로 글로 찾는다. 그 일감 `briefQuestions` 가운데 아직 답을 받지 않은(`answeredAt` 없음·빈 글·null) 항목에서 `brief_question_key`가 같은 첫 항목. 보낸 순서대로 적으므로 같은 글을 두 번 보내면 두 번째는 건너뛴다.
+  - 적는 것: 그 질문 객체에 `customerAnswer`(다듬은 답), `customerAnsweredAt`, `answeredAt`(같은 시각). `note`·`id`·`question`은 그대로. 못 찾은 질문·이미 답 받은 질문은 조용히 건너뛰고 실제로 적은 개수를 돌려준다(모두 못 찾으면 0, 오류 아님). 하나 이상 적었으면 일감 `updatedAt`과 문서 `document_version`(+1)·`updated_at`을 수정 요청처럼 올리고, 0개면 문서를 건드리지 않는다.
+  - 남용 방지: 수정 요청과 같은 값(앞 제출 뒤 3초, 지난 1시간 20번, 서울 날짜 하루 100번). 하루 횟수는 그날 서울 0시~다음 0시의 `submitted_at` 범위로 센다(`(portal_id, submitted_at)` 인덱스 범위 검색). 포털의 수정 요청 카운터는 읽지도 쓰지도 않고(수정 요청 한도를 깎지 않게), 새 기록 테이블 `workspace_brief_answer_submissions`의 행으로 따로 센다(0개를 적은 제출도 한 번). 이 테이블은 중복 방지 키·요청 해시·적은 개수·문서 버전·시각만 두고 답 글은 두지 않는다. RLS를 켜고 익명·로그인 사용자 권한은 주지 않는다(`workspace_save_requests`와 같은 관례). `profiles`를 직접 가리키는 외래키는 두지 않고 포털 복합 외래키 하나로만 지운다(포털이 지워지면 함께 삭제 — 일감 삭제 정리, 계정 삭제 → profiles → 포털, 시험으로 확인). 30일 지난 기록은 `workspace_save_requests`와 같은 방식(`cleanup_workspace_brief_answer_submissions`, 넣을 때마다 문장 단위 트리거, 서버 전용)으로 지운다. 원장 테이블에는 넣지 않는다.
+  - `get_workspace_revision_view`는 바꾸지 않았다. 답한 질문은 `answeredAt`이 생겨 `brief_pending`에서 저절로 빠지고, 고객 답은 그 함수가 내보내지 않는다.
+  - 배포 순서: DB 먼저(1단계 `20261207120000` → 2단계 `20261208120000` → 방침 beta.7 `20261208130000`), 곧바로 앱. 옛 앱은 이 함수를 안 부르고, 질문 객체를 펼쳐 복사하므로 새 칸을 지우지 않는다(옛 제작자 화면에는 답 글 없이 '답 받음'만 보인다). 앱이 먼저 나가 함수가 없으면 앱이 '지원 안 함'(PGRST202, 또는 오류 문구에 이 함수 이름이 있는 42883)으로 알아챈다. 함수 안의 다른 42883은 '지원 안 함'으로 삼키지 않는다.
+- 개인정보(사용자 승인 2026-12-08 "응, 같이 고쳐"): 방침 버전 `2026-12-08-beta.7`(시행일 12월 8일). 처리 항목 '고객 수정 요청·착수 전 질문 답'에 "착수 전 질문에 고객이 남긴 답과 답한 시각", 보유 기간에 "질문 답은 사용자가 지우면 그때 삭제", 약관의 민감 정보 주의 대상에 "착수 전 질문과 그 답", 고객 안내 대상에 "착수 전 질문에 남긴 답". migration `20261208130000_policy_beta7_brief_answers`(동의 RPC·가입 트리거·공개 계약 함수의 버전·bundleDigest만, 본문은 beta.6과 같음), 시험 `policy_beta7_acceptance.sql`(beta.6 시험을 옮김). beta.5→beta.6 때처럼 기존 계정은 다시 동의한다. 고객 화면 '개인정보 처리 안내'에도 같은 항목을 더했다.
+- 재답변: 제작자가 '답 받음'을 풀면 `answeredAt`만 지우고 `customerAnswer`는 남긴다. 질문이 다시 고객 링크에 보이고, 고객이 다시 답하면 새 답이 덮어쓴다.
+- 답 지우기: 제작자 화면 고객 답 옆 '답 지우기'(한 번 확인, 완료한 일감에서도 됨). `customerAnswer`·`customerAnsweredAt`을 지우고 `answeredAt`·메모는 둔다. 지운 답의 시각만 `clearedCustomerAnsweredAt`에 남겨(답 글은 없음) 합치기가 서버에 남은 같은 시각의 답을 새 답으로 보고 되살리지 않게 한다(내 결정: 지운 칸만으로는 '이 기기가 지움'과 '아직 못 받음'을 가를 수 없어서).
+- 새 답: 질문 객체의 선택 칸 `customerAnswerSeenAt`. 답 글이 있고 본 시각이 없거나 답한 시각보다 이르면 '새 답'. 일감 화면 '착수 전 질문' 구획이 그려지면 `customerAnsweredAt`으로 적고(제작자 값, 일감 갱신 시각은 안 바꿈), 그 방문 동안은 제목 옆 '새 답 N'(주황 칩)을 둔다. 일감 목록(`/jobs`)의 덧붙는 칩에 '새 답 N'(주황, 진행 중 일감만). 오늘 화면은 칩 체계를 쓰지 않아 넣지 않았다.
+- 앱 쓰기: 로그인 모드는 `submitHostedBriefAnswers`(실패 뒤 같은 답을 다시 보내면 같은 키). 이 브라우저 저장 모드·체험(`/demo/r`)은 같은 규칙의 순수 함수 `answerBriefQuestions(job, answers, now)`로 이 브라우저 일감(또는 메모리 상태)에 적는다.
+- 고객 화면: '알려 주실 것' 상자에 질문마다 여러 줄 입력 칸(500자, 질문 글이 이름표, 목록 key는 질문 글)과 상자 아래 '답 보내기' 버튼 하나, 입력 칸 아래 "주민번호·계좌번호 같은 민감한 정보는 적지 마세요." 빈 칸은 안 보내고 모두 비면 버튼이 막힌다. 보내는 중·성공("답을 보냈어요. 작업자가 확인해요.", 알림 자리 `role="status"`)·실패(경고 `role="alert"`, 쓴 답 유지)·하나도 못 찾음(성공이라 하지 않고 목록 확인 안내)·일부만 적힘("보낸 답 N개 중 M개만 전달됐어요…", 쓴 칸은 비우지 않고 로그인 모드는 목록을 미리 빼지 않고 서버 요약을 기다림). 답한 질문은 목록에서 빠지고, 다 답하면 상자 대신 성공 문구 한 줄. 상자의 초안·보내기 상태는 `PublicRevisionView`가 가져, 수정 요청을 보내 접수 화면으로 바뀌었다가 '다른 요청 남기기'로 돌아와도 남는다. 서버가 '지원 안 함'이면 보내기를 거두고, 쓴 답은 읽기 전용 칸으로 남겨 "이 링크로는 아직 답을 받을 수 없어요. 쓰신 답을 복사해 평소 대화창으로 보내 주세요."(쓴 답이 없으면 1단계 문구). 수정 요청 폼의 클래스·버튼을 그대로 쓰고 고객 화면에 새 색·새 CSS 규칙은 없다.
+- 제작자 화면: 질문 아래에 고객 답을 읽기 전용 글로(줄바꿈 유지 `.briefCustomerAnswerText` 한 줄 규칙), "고객이 링크에서 답함 · 날짜"와 '답 지우기'와 함께 보인다(메모 칸과 따로). 구획 안내는 로그인 모드 "안 받은 질문은 고객 링크에서 바로 답할 수 있어요", 이 브라우저 저장 모드는 링크가 이 브라우저에서만 열려 1단계 문구("안 받은 질문은 고객 링크에 보여요 · 고객은 평소 대화창으로 답해요").
+- 제작자 저장 충돌: `isPublicRevisionAppendOnly`가 "서버가 바뀐 것이 고객 답만"(이전 질문은 미답, 서버본은 새 고객 답이 있고 `answeredAt`이 고객 답 시각과 같으며 그 세 칸 밖은 같음, 키 순서는 따지지 않음)인 경우도 안전한 덧붙임으로 본다. 합치기(`mergeRemoteRevisionEvidence`)는 서버본 고객 답이 이 기기가 아는 시각(지금 답·지운 답)보다 새것일 때만 그 질문의 세 칸을 서버 것으로 바꾼다. 서버본에 `answeredAt`이 없으면 이 기기 '답 받음'은 둔다. 일감 `updatedAt`은 두 쪽 가운데 늦은 값.
+  - 같은 질문을 같은 때 바꾼 경우의 규칙(정함): 서버 답이 이 기기 답보다 새것(이 기기에 없거나 더 옛 답)이면 고객 답 칸(`customerAnswer`·`customerAnsweredAt`·`answeredAt`)은 서버 것을, `note` 등 나머지는 제작자 것을 따른다. 이 기기도 같은 답(같은 `customerAnsweredAt`, 지운 답 포함)을 이미 받았으면 세 칸은 이 기기 것(제작자가 푼 '답 받음'·지운 답을 되살리지 않음). 3갈래 합치기(`mergeConcurrentWorkspaceState`)도 같은 규칙이라 그 질문은 충돌로 멈추지 않는다. `customerAnswerSeenAt`은 두 기기 값 가운데 늦은 값.
+- 카톡 안내문: 고객 링크가 함께 가는 시작 안내 문구에서만 질문 목록 바로 뒤에 "알려 주실 것은 아래 링크에서 바로 답하셔도 돼요." 링크가 없는 문구·다시 보낼 문구·이 브라우저 저장 모드에는 넣지 않는다.
+- 안 바꾼 것: 고객 화면 단계 계산(`customer-stage.ts`), 1단계 조회 함수 `get_workspace_revision_view`.
+- 열린 질문(사용자 확인 필요): 답 제출 기록 테이블(답 글 없이 요청 해시·개수·시각, 30일 보관)은 방침에 따로 적지 않았다. 적을지 정해야 한다.
 
 ## 남기는 것
 

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import { Check, CheckCircle2, LockKeyhole, RefreshCw, Send, ShieldCheck } from "lucide-react";
 
 import { Brand } from "@/components/brand";
@@ -13,7 +13,8 @@ import {
   type CustomerRequest,
   type CustomerStage,
 } from "@/lib/domain/customer-stage";
-import type { RevisionChannel, RevisionUsage } from "@/lib/domain/types";
+import { BRIEF_ANSWER_MAX } from "@/lib/domain/engine";
+import type { BriefAnswerInput, BriefAnswerResult, RevisionChannel, RevisionUsage } from "@/lib/domain/types";
 import { getPublicServiceConfig } from "@/lib/policies";
 
 const REQUEST_FORM_ID = "revision-request-form";
@@ -36,7 +37,7 @@ export function PublicRevisionPrivacyNotice() {
       <details>
         <summary><strong>개인정보 처리 안내</strong><span>무엇을 저장하는지 보기</span></summary>
         <p>
-          이름·담당자명(선택), 수정 요청 원문과 접수 시각을 요청 전달·처리 기록 목적으로 저장하며,
+          이름·담당자명(선택), 수정 요청 원문과 접수 시각, 착수 전 질문에 남긴 답과 답한 시각을 요청 전달·처리 기록 목적으로 저장하며,
           연결된 일감 또는 계정이 삭제될 때 함께 삭제합니다. 주민번호·건강정보·계좌 비밀번호 같은 민감한 내용은 적지 마세요.
         </p>
       </details>
@@ -219,6 +220,158 @@ export function PublicRevisionCompleted({ title, packageName, completedLabel, wo
 /** pending: 확인 대기(지금 규칙). used/extra_scope는 migration 전 서버가 돌려주는 옛 영수증이다. */
 export type PublicRevisionUsage = RevisionUsage;
 
+const BRIEF_SENT_MESSAGE = "답을 보냈어요. 작업자가 확인해요.";
+const BRIEF_NOT_FOUND_MESSAGE = "이미 답을 받았거나 바뀐 질문이에요. 목록을 확인하고 다시 보내 주세요.";
+
+/** 보낸 답 가운데 일부만 적혔을 때(나머지는 이미 답을 받았거나 바뀐 질문). 어느 것이 적혔는지는 목록에서 빠진 것으로 알 수 있다. */
+function briefPartialMessage(sent: number, answered: number): string {
+  return `보낸 답 ${sent}개 중 ${answered}개만 전달됐어요. 목록에서 빠진 질문은 전달됐거나 이미 답을 받은 질문이에요. 남은 질문은 확인하고 다시 보내 주세요.`;
+}
+
+/** '알려 주실 것' 상자의 상태. 수정 요청을 보내 접수 화면으로 바뀌었다 돌아와도 남도록 PublicRevisionView가 갖는다. */
+type BriefBoxState = {
+  drafts: Record<string, string>;
+  sending: boolean;
+  sent: boolean;
+  error: string | null;
+  unsupported: boolean;
+};
+
+const INITIAL_BRIEF_BOX: BriefBoxState = { drafts: {}, sending: false, sent: false, error: null, unsupported: false };
+
+/**
+ * '알려 주실 것'(아직 답을 받지 못한 착수 전 질문). 받을 자료와 같은 모양의 상자다.
+ * `onAnswer`가 있으면 질문마다 여러 줄 입력 칸을 두고 상자 아래 '답 보내기' 버튼 하나로 쓴 답만 보낸다.
+ * 답한 질문은 넘기는 쪽이 목록에서 빼고(서버 요약·이 브라우저 일감), 이 상자는 남은 질문만 그린다. 다 답하면 성공 문구 한 줄만 남는다.
+ * 일부만 적혔으면 그렇다고 알리고 쓴 칸을 비우지 않는다.
+ * 서버가 아직 답 받기를 모르면(unsupported) 보내기를 거두고, 쓴 답은 읽기 전용 칸으로 남겨 대화창으로 보내 달라고 한다.
+ * 쓴 답이 없으면 1단계처럼 목록과 '평소 대화창으로 답해 주세요'만 보인다.
+ * 상태(`state`)는 부모가 가진다. 보내는 중에 이 상자가 사라져도(수정 요청 접수 화면) 결과가 부모 상태에 남는다.
+ */
+function PublicBriefQuestions({
+  questions,
+  onAnswer,
+  state,
+  setState,
+}: {
+  questions: string[];
+  onAnswer?: (answers: BriefAnswerInput[]) => Promise<BriefAnswerResult>;
+  state: BriefBoxState;
+  setState: Dispatch<SetStateAction<BriefBoxState>>;
+}) {
+  const answerable = Boolean(onAnswer) && !state.unsupported;
+  const draftOf = (question: string) => state.drafts[question] ?? "";
+  const filled = questions
+    .map((question) => ({ question, answer: draftOf(question).trim() }))
+    .filter((item) => item.answer !== "");
+  const fallbackWithDrafts = state.unsupported && filled.length > 0;
+  // 목록 key는 질문 글(같은 글이 또 있으면 몇째인지 붙임). 앞 질문이 빠져도 남은 칸이 그대로 남는다.
+  const seen = new Map<string, number>();
+  const keyed = questions.map((question) => {
+    const nth = seen.get(question) ?? 0;
+    seen.set(question, nth + 1);
+    return { question, key: nth ? `${question}#${nth}` : question };
+  });
+
+  if (questions.length === 0 && !(answerable && (state.sent || state.error))) return null;
+
+  async function send() {
+    if (!onAnswer || state.sending || filled.length === 0) return;
+    setState((current) => ({ ...current, sending: true, sent: false, error: null }));
+    try {
+      const result = await onAnswer(filled);
+      if (result.status === "unsupported") {
+        setState((current) => ({ ...current, unsupported: true }));
+      } else if (result.answered === 0) {
+        setState((current) => ({ ...current, error: BRIEF_NOT_FOUND_MESSAGE }));
+      } else if (result.answered < filled.length) {
+        // 어느 답이 적혔는지는 서버가 알려 주지 않으므로 쓴 칸은 그대로 둔다(적힌 질문은 목록에서 빠진다).
+        setState((current) => ({ ...current, error: briefPartialMessage(filled.length, result.answered) }));
+      } else {
+        // 보낸 칸만 비운다. 답한 질문은 넘기는 쪽이 목록에서 뺀다.
+        setState((current) => {
+          const drafts = { ...current.drafts };
+          for (const item of filled) delete drafts[item.question];
+          return { ...current, drafts, sent: true };
+        });
+      }
+    } catch (sendError) {
+      const message = sendError instanceof Error && sendError.message ? sendError.message : "답을 보내지 못했어요. 잠시 뒤 다시 보내 주세요.";
+      setState((current) => ({ ...current, error: message }));
+    } finally {
+      setState((current) => ({ ...current, sending: false }));
+    }
+  }
+
+  return (
+    <>
+      {questions.length > 0 && (
+        <div className="publicRevisionNextStep publicRevisionIntake" data-testid="revision-brief-pending">
+          <strong>알려 주실 것</strong>
+          {answerable || fallbackWithDrafts ? (
+            <ol className="publicRevisionFields">
+              {keyed.map(({ question, key }) => (
+                !answerable && draftOf(question).trim() === ""
+                  ? <li key={key}>{question}</li>
+                  : (
+                    <li key={key}>
+                      <label>
+                        <span>{question}</span>
+                        <textarea
+                          rows={2}
+                          maxLength={BRIEF_ANSWER_MAX}
+                          value={draftOf(question)}
+                          readOnly={!answerable || state.sending}
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setState((current) => ({ ...current, drafts: { ...current.drafts, [question]: value } }));
+                          }}
+                        />
+                      </label>
+                    </li>
+                  )
+              ))}
+            </ol>
+          ) : (
+            <ol>
+              {keyed.map(({ question, key }) => <li key={key}>{question}</li>)}
+            </ol>
+          )}
+          <p>
+            {answerable
+              ? "여기에 바로 답하거나 평소 대화창으로 알려 주세요."
+              : fallbackWithDrafts
+                ? "이 링크로는 아직 답을 받을 수 없어요. 쓰신 답을 복사해 평소 대화창으로 보내 주세요."
+                : "평소 대화창으로 답해 주세요. 답을 받으면 작업자가 이 목록에서 지워요."}
+          </p>
+          {answerable && <p>주민번호·계좌번호 같은 민감한 정보는 적지 마세요.</p>}
+        </div>
+      )}
+      {answerable && (questions.length > 0 || state.error) && (
+        <div className="publicRevisionFields">
+          {questions.length > 0 && (
+            <button
+              type="button"
+              className="primaryButton publicRevisionSubmit"
+              disabled={state.sending || filled.length === 0}
+              onClick={() => void send()}
+            >
+              <Send size={17} /> {state.sending ? "보내는 중…" : "답 보내기"}
+            </button>
+          )}
+          {state.error && <p className="publicRevisionError" role="alert">{state.error}</p>}
+        </div>
+      )}
+      {/* 결과 알림 자리는 상자와 함께 먼저 그려 두어야 화면 읽기 프로그램이 바뀐 글을 읽는다. 다 답하면 이 줄만 남는다. */}
+      {answerable && (
+        <div role="status" data-testid="revision-brief-status">
+          {state.sent && <div className="publicRevisionNextStep"><p>{BRIEF_SENT_MESSAGE}</p></div>}
+        </div>
+      )}
+    </>
+  );
+}
+
 export type PublicRevisionViewProps = {
   title: string;
   packageName: string;
@@ -228,6 +381,11 @@ export type PublicRevisionViewProps = {
   intakePending?: string[];
   /** 착수 전 질문 중 아직 답을 받지 못한 것의 질문 글. 없거나 모르면(옛 서버) 그리지 않는다. 작업자 메모는 받지 않는다. */
   briefPending?: string[];
+  /**
+   * 고객이 '알려 주실 것'에 링크에서 바로 답하기. 쓴 답만 질문 글과 함께 넘긴다. 없으면 입력 칸 없이 목록과 대화창 안내만 그린다.
+   * 실패하면 고객에게 보여 줄 문구로 throw한다. 답한 질문을 목록에서 빼는 것은 넘기는 쪽(briefPending)이 한다.
+   */
+  onAnswer?: (answers: BriefAnswerInput[]) => Promise<BriefAnswerResult>;
   /** 작업자(가게) 이름. 서버가 내려 주지 않는 실제 링크에서는 비워 둔다. */
   workerName?: string;
   /** 마감 표시(예: "11월 6일 · 7일 남음"). 모르면 비워 둔다. */
@@ -262,6 +420,7 @@ export function PublicRevisionView({
   revision,
   intakePending,
   briefPending,
+  onAnswer,
   workerName,
   dueLabel,
   stage,
@@ -280,6 +439,8 @@ export function PublicRevisionView({
   const [receipt, setReceipt] = useState<PublicRevisionUsage | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // '알려 주실 것' 상자의 초안·보내기 상태. 수정 요청 접수 화면으로 바뀌어도 사라지지 않게 여기서 갖는다.
+  const [briefBox, setBriefBox] = useState<BriefBoxState>(INITIAL_BRIEF_BOX);
   const titleLine = titleLineOf(title, packageName);
   const beforeDraft = stage !== undefined && stage < CUSTOMER_DRAFT_STAGE;
 
@@ -397,16 +558,9 @@ export function PublicRevisionView({
                 <p>평소 대화창으로 보내 주세요. 받으면 작업자가 이 목록에서 지워요.</p>
               </div>
             )}
-            {/* 착수 전 질문 중 아직 답을 받지 못한 것. 제목은 카톡 안내문의 [알려 주실 것]과 같은 말, 모양은 받을 자료와 같다. */}
-            {briefPending && briefPending.length > 0 && (
-              <div className="publicRevisionNextStep publicRevisionIntake" data-testid="revision-brief-pending">
-                <strong>알려 주실 것</strong>
-                <ol>
-                  {briefPending.map((question, index) => <li key={`${index}-${question}`}>{question}</li>)}
-                </ol>
-                <p>평소 대화창으로 답해 주세요. 답을 받으면 작업자가 이 목록에서 지워요.</p>
-              </div>
-            )}
+            {/* 착수 전 질문 중 아직 답을 받지 못한 것. 제목은 카톡 안내문의 [알려 주실 것]과 같은 말, 모양은 받을 자료와 같다.
+                답 보내기 상태(보낸 뒤 성공 문구)를 지키려고 목록이 비어도 이 자리에 계속 둔다(그릴 것이 없으면 아무것도 안 그림). */}
+            <PublicBriefQuestions questions={briefPending ?? []} onAnswer={onAnswer} state={briefBox} setState={setBriefBox} />
 
             <PublicRevisionRequestList requests={requests} />
 

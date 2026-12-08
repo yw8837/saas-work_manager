@@ -1,5 +1,7 @@
 import type {
   Addon,
+  BriefAnswerInput,
+  BriefQuestion,
   ComposeJobInput,
   CreateAddonInput,
   Job,
@@ -311,9 +313,47 @@ export function pendingIntakeLabels(job: Pick<Job, "intakeItems">): string[] {
   return (job.intakeItems ?? []).filter((item) => !item.receivedAt).map((item) => item.label);
 }
 
+/** 앞뒤 보통 공백(U+0020)만 뺀다. 1단계 서버 brief_pending의 btrim(기본값)과 같다. */
+function trimSpaces(text: string): string {
+  return text.replace(/^ +| +$/g, "");
+}
+
+/** 앞에서부터 코드포인트로 자른다(서버 left·char_length처럼 이모지 하나를 한 글자로 센다). */
+function firstCodePoints(text: string, max: number): string {
+  return Array.from(text).slice(0, max).join("");
+}
+
+/**
+ * 고객 링크에 보이는 질문 글. 서버 1단계 brief_pending의 left(btrim(question), 80)과 같다:
+ * 앞뒤 보통 공백만 빼고 80자(코드포인트). 80째 글자가 공백이면 끝에 공백이 남을 수 있다.
+ */
+export function briefQuestionLabel(question: string): string {
+  return firstCodePoints(trimSpaces(question), BRIEF_QUESTION_MAX);
+}
+
+/** 보낸 질문 글과 일감 질문을 맞춰 볼 때 쓰는 값: 화면 글(briefQuestionLabel)을 한 번 더 다듬는다. 서버 ilgam_private.brief_question_key와 같다. */
+export function briefQuestionKey(question: string): string {
+  return trimSpaces(briefQuestionLabel(question));
+}
+
+/** 고객 답에서 지우는 글 방향 제어 문자(U+202A~U+202E, U+2066~U+2069). 서버 ilgam_private.brief_answer_text와 같다. */
+const BRIEF_ANSWER_BIDI = /[‪-‮⁦-⁩]/g;
+/**
+ * 고객 답 앞뒤에서 빼는 '보이지 않는 글자'. 서버 ilgam_private.brief_answer_text와 같은 집합이다:
+ * 탭·줄바꿈·공백류(NBSP·전각 공백 등), 폭 없는 공백·결합 문자(U+200B~U+200D, U+2060~U+2064, U+FEFF), 한글 채움 문자(U+115F·U+1160·U+3164·U+FFA0) 등.
+ * 다듬은 뒤 빈 글이면 보이는 글자가 없는 답이라 거절한다.
+ */
+const BRIEF_ANSWER_BLANK = "[\\t\\n\\u000B\\f\\r \\u0085\\u00A0\\u00AD\\u034F\\u115F\\u1160\\u1680\\u180E\\u2000-\\u200D\\u2028\\u2029\\u202F\\u205F\\u2060-\\u2064\\u3000\\u3164\\uFEFF\\uFFA0]";
+const BRIEF_ANSWER_EDGES = new RegExp(`^${BRIEF_ANSWER_BLANK}+|${BRIEF_ANSWER_BLANK}+$`, "g");
+
+/** 고객 답을 다듬는다(서버와 같은 규칙): 글 방향 제어 문자를 지우고 앞뒤 보이지 않는 글자를 뺀다. 보이는 글자가 없으면 빈 글. */
+export function briefAnswerText(answer: string): string {
+  return answer.replace(BRIEF_ANSWER_BIDI, "").replace(BRIEF_ANSWER_EDGES, "");
+}
+
 /**
  * 고객 링크에 보여 줄, 아직 답을 받지 못한 착수 전 질문 글. 로컬·체험 모드용이다.
- * 서버(get_workspace_revision_view의 brief_pending)와 같은 규칙: 순서대로 5개까지, 각 80자, 빈 글·글이 아닌 값은 건너뛴다. 메모는 담지 않는다.
+ * 서버(get_workspace_revision_view의 brief_pending)와 같은 규칙: 순서대로 5개까지, 각 briefQuestionLabel(보통 공백만 빼고 80자), 빈 글·글이 아닌 값은 건너뛴다. 메모는 담지 않는다.
  */
 export function pendingBriefQuestionLabels(job: Pick<Job, "briefQuestions">): string[] {
   const result: string[] = [];
@@ -321,9 +361,8 @@ export function pendingBriefQuestionLabels(job: Pick<Job, "briefQuestions">): st
     // 서버와 같게: 답 받은 시각이 빈 글이 아닌 값이면(글이 아니어도) 답 받은 것으로 본다.
     const answeredAt: unknown = item?.answeredAt;
     if (!item || typeof item !== "object" || (answeredAt !== undefined && answeredAt !== null && answeredAt !== "") || typeof item.question !== "string") continue;
-    const question = item.question.trim().slice(0, BRIEF_QUESTION_MAX);
-    if (!question) continue;
-    result.push(question);
+    if (!trimSpaces(item.question)) continue;
+    result.push(briefQuestionLabel(item.question));
     if (result.length === BRIEF_QUESTION_LIMIT) break;
   }
   return result;
@@ -332,6 +371,104 @@ export function pendingBriefQuestionLabels(job: Pick<Job, "briefQuestions">): st
 export const BRIEF_QUESTION_LIMIT = 5;
 export const BRIEF_QUESTION_MAX = 80;
 export const BRIEF_NOTE_MAX = 300;
+/** 고객이 링크에서 보내는 답 하나의 최대 글자 수(앞뒤 공백을 뺀 뒤). 서버 submit_workspace_brief_answers와 같다. */
+export const BRIEF_ANSWER_MAX = 500;
+/** 보낸 질문 글의 최대 길이. 고객 화면 질문은 80자라 넉넉히 둔 입력 상한이다(서버와 같음). */
+const BRIEF_ANSWER_QUESTION_MAX = 200;
+
+function isBriefQuestionAnswered(item: BriefQuestion): boolean {
+  // 서버와 같게: 답 받은 시각이 빈 글이 아닌 값이면(글이 아니어도) 답 받은 것으로 본다.
+  const answeredAt: unknown = item.answeredAt;
+  return answeredAt !== undefined && answeredAt !== null && answeredAt !== "";
+}
+
+/**
+ * 고객이 링크에서 보낸 답을 일감의 착수 전 질문에 적는다. 로컬·체험 모드용이고 서버 submit_workspace_brief_answers와 같은 규칙이다.
+ * - 1~5개, 질문은 글(200자까지), 답은 briefAnswerText로 다듬은 1~500자(보이는 글자가 없으면 거절). 글자 수는 코드포인트. 어기면 DomainValidationError(INVALID_INPUT).
+ * - 아직 답 받지 않은 질문 가운데, briefQuestionKey(질문 글)가 briefQuestionKey(보낸 글)와 같은 첫 항목에 적는다.
+ *   보낸 순서대로 적으므로 같은 글을 두 번 보내면 두 번째는 (같은 글의 다음 미답 질문이 없으면) 건너뛴다.
+ * - 적는 칸: customerAnswer(다듬은 답)·customerAnsweredAt·answeredAt(같은 시각). 메모(note)·질문 글은 건드리지 않는다.
+ * - 못 찾거나 이미 답 받은 질문은 건너뛰고 실제로 적은 개수를 돌려준다. 하나도 못 적으면 같은 일감을 그대로 돌려준다.
+ */
+export function answerBriefQuestions(job: Job, answers: unknown, now = new Date().toISOString()): { job: Job; answered: number } {
+  if (
+    !Array.isArray(answers)
+    || answers.length < 1
+    || answers.length > BRIEF_QUESTION_LIMIT
+    || !answers.every((item: unknown) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+      const { question, answer } = item as Record<string, unknown>;
+      if (typeof question !== "string" || typeof answer !== "string") return false;
+      const length = Array.from(briefAnswerText(answer)).length;
+      return Array.from(question).length <= BRIEF_ANSWER_QUESTION_MAX && length >= 1 && length <= BRIEF_ANSWER_MAX;
+    })
+  ) {
+    throw new DomainValidationError(`답은 질문마다 ${BRIEF_ANSWER_MAX}자까지 적어 주세요.`, "INVALID_INPUT");
+  }
+  const questions = [...(job.briefQuestions ?? [])];
+  let answered = 0;
+  for (const { question, answer } of answers as BriefAnswerInput[]) {
+    const wanted = briefQuestionKey(question);
+    if (!wanted) continue;
+    const index = questions.findIndex((item) =>
+      !!item
+      && typeof item === "object"
+      && typeof item.question === "string"
+      && !isBriefQuestionAnswered(item)
+      && briefQuestionKey(item.question) === wanted);
+    if (index < 0) continue;
+    questions[index] = { ...questions[index], customerAnswer: briefAnswerText(answer), customerAnsweredAt: now, answeredAt: now };
+    answered += 1;
+  }
+  if (answered === 0) return { job, answered };
+  return { job: { ...job, briefQuestions: questions, updatedAt: now }, answered };
+}
+
+/**
+ * 제작자가 고객이 링크에서 보낸 답을 지운다. 답 글(customerAnswer)과 답한 시각(customerAnsweredAt)을 지우고 '답 받음'(answeredAt)·메모는 그대로 둔다.
+ * 지운 답의 답한 시각만 clearedCustomerAnsweredAt에 남긴다(답 글은 남기지 않는다). 저장 충돌 합치기가 서버에 아직 남은 같은 시각의 답을
+ * '새 답'으로 보고 되살리지 않게 하려는 표시다. 고객이 나중에 다시 답하면(더 늦은 시각) 그 답은 새 답으로 붙는다. 지울 답이 없으면 같은 일감.
+ */
+export function clearBriefCustomerAnswer(job: Job, questionId: string, now = new Date().toISOString()): Job {
+  const target = job.briefQuestions?.find((item) => item.id === questionId);
+  if (!target || (target.customerAnswer === undefined && target.customerAnsweredAt === undefined)) return job;
+  return {
+    ...job,
+    briefQuestions: job.briefQuestions!.map((item) => {
+      if (item.id !== questionId) return item;
+      const rest: BriefQuestion = { ...item };
+      delete rest.customerAnswer;
+      delete rest.customerAnsweredAt;
+      return typeof item.customerAnsweredAt === "string" ? { ...rest, clearedCustomerAnsweredAt: item.customerAnsweredAt } : rest;
+    }),
+    updatedAt: now,
+  };
+}
+
+/** 제작자가 아직 보지 않은 고객 링크 답인지: 답 글이 있고, 본 시각(customerAnswerSeenAt)이 없거나 답한 시각보다 이르다. */
+export function isNewBriefAnswer(item: BriefQuestion): boolean {
+  return typeof item.customerAnswer === "string"
+    && item.customerAnswer !== ""
+    && typeof item.customerAnsweredAt === "string"
+    && !(typeof item.customerAnswerSeenAt === "string" && item.customerAnswerSeenAt >= item.customerAnsweredAt);
+}
+
+/** 일감의 '새 답' 개수(목록 칩·일감 화면 구획 제목 옆 표시). */
+export function newBriefAnswerCount(job: Pick<Job, "briefQuestions">): number {
+  return (job.briefQuestions ?? []).filter((item) => !!item && typeof item === "object" && isNewBriefAnswer(item)).length;
+}
+
+/**
+ * 제작자가 일감 화면에서 착수 전 질문을 보면 새 답을 본 것으로 적는다(customerAnswerSeenAt = 그 답의 customerAnsweredAt).
+ * 본 표시라 일감 갱신 시각은 바꾸지 않는다. 새 답이 없으면 같은 일감을 돌려준다(저장을 다시 부르지 않게).
+ */
+export function markBriefAnswersSeen(job: Job): Job {
+  if (newBriefAnswerCount(job) === 0) return job;
+  return {
+    ...job,
+    briefQuestions: job.briefQuestions!.map((item) => (isNewBriefAnswer(item) ? { ...item, customerAnswerSeenAt: item.customerAnsweredAt } : item)),
+  };
+}
 
 /**
  * 패키지에 처음 넣어 주는 기본 질문 3개. 고객은 원하는 결과를 처음부터 말로 정리하기 어려우니

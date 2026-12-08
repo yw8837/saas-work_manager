@@ -26,6 +26,7 @@ with expected(signature, anon_allowed, authenticated_allowed) as (
     ('public.get_workspace_revision_summary(text)', true, true),
     ('public.get_workspace_revision_view(text)', true, true),
     ('public.submit_revision_request(text,text,text,uuid,text)', true, true),
+    ('public.submit_workspace_brief_answers(text,jsonb,uuid)', true, true),
     ('public.submit_workspace_revision_request(text,text,text,uuid)', true, true)
 )
 select signature,

@@ -79,12 +79,28 @@ describe("고객에게 보낼 링크·문구", () => {
       "[알려 주실 것]",
       "1. 이 작업으로 가장 하고 싶은 일은 무엇인가요?",
       "2. 꼭 들어가야 하는 것과 빼고 싶은 것이 있나요?",
+      "알려 주실 것은 아래 링크에서 바로 답하셔도 돼요.",
       "브랜드 사이트 작업은 11월 10일 완성 예정이에요.",
       "수정 요청은 아래 링크에 한 번에 남겨 주세요. 로그인 없이 열려요.",
       "https://x.test/r/token",
       "이 링크 하나로 끝까지 쓰시면 돼요. 이 대화로 말씀하셔도 같은 기록에 남겨 둘게요.",
       "수정을 마칠 때마다 포함 수정 1회로 셉니다. 남은 포함 수정은 2회예요.",
     ]);
+  });
+
+  // 2026-12-08: 고객 링크에서 질문에 바로 답할 수 있게 됐다(2단계). 링크가 함께 가는 문구에만 한 줄을 넣는다.
+  it("'링크에서 바로 답해도 된다'는 줄은 링크가 함께 가고 남은 질문이 있을 때만 질문 목록 바로 뒤에 넣는다", () => {
+    const answerLine = "알려 주실 것은 아래 링크에서 바로 답하셔도 돼요.";
+    const base = { clientLabel: "모라스튜디오", title: "브랜드 사이트", included: 2, pendingQuestions: ["참고 예시는?"] };
+    const withLink = clientShareMessage({ ...base, link: "https://x.test/r/token" }).split("\n");
+    expect(withLink[withLink.indexOf("1. 참고 예시는?") + 1]).toBe(answerLine);
+    // 링크가 없는 문구(링크 끔·저장 중)와 다시 보낼 문구에는 넣지 않는다.
+    expect(clientShareMessage({ ...base, link: null })).not.toContain(answerLine);
+    expect(startReminderMessage({ clientLabel: "모라스튜디오", pendingQuestions: ["참고 예시는?"] })).not.toContain(answerLine);
+    // 남은 질문이 없으면(자료만 남음) 넣지 않는다.
+    expect(clientShareMessage({ ...base, pendingQuestions: [], pendingIntake: ["로고 원본 파일"], link: "https://x.test/r/token" })).not.toContain(answerLine);
+    // 이 브라우저 저장 모드의 링크는 다른 기기의 고객이 열 수 없으니 넣지 않는다(리뷰 반영).
+    expect(clientShareMessage({ ...base, link: "http://localhost:3000/r/token", localOnly: true })).not.toContain(answerLine);
   });
 
   it("남은 자료·질문이 없으면 자료·질문 줄 없이 만든다", () => {

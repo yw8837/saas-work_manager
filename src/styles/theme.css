@@ -814,6 +814,9 @@ p.clarityNotice a { display: inline; min-height: 0; color: var(--ink-soft); text
 .intakeToggle small { flex: none; margin-left: auto; color: var(--muted); font-size: 11px; }
 .intakeCircle { flex: none; width: 16px; height: 16px; border: 1.5px solid var(--line-strong); border-radius: 50%; }
 .briefItem { display: grid; gap: 4px; }
+/* 착수 전 질문 제목 옆 '새 답 N' 칩, 고객 링크 답의 줄바꿈 유지(2026-12-08). */
+.briefHeadingLine { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.briefCustomerAnswerText { white-space: pre-wrap; overflow-wrap: anywhere; }
 .briefNote { width: 100%; min-height: 36px; padding: 0 12px; font-size: 13px; }
 .revisionRowActions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .revisionRowActions .compactButton { min-height: 32px; font-size: 12px; }

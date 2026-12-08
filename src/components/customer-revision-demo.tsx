@@ -6,7 +6,7 @@ import { Info, RotateCcw } from "lucide-react";
 
 import { PublicRevisionView } from "@/components/public-revision-view";
 import { customerProgressOf, customerRequestsOf, customerStageOf } from "@/lib/domain/customer-stage";
-import { pendingBriefQuestionLabels, pendingIntakeLabels } from "@/lib/domain";
+import { answerBriefQuestions, pendingBriefQuestionLabels, pendingIntakeLabels, type BriefAnswerInput } from "@/lib/domain";
 import {
   createCustomerDemoState,
   SAMPLE_WORKER_NAME,
@@ -42,6 +42,15 @@ export function CustomerRevisionDemo({ initialState }: { initialState?: Customer
     stateRef.current = result.state;
     setState(result.state);
     return result.usage;
+  }
+
+  // 착수 전 질문 답도 실제 링크와 같은 규칙으로 이 화면의 메모리 상태에만 적는다(예시 주문에 질문이 있을 때만 보인다).
+  async function answer(answers: BriefAnswerInput[]) {
+    const result = answerBriefQuestions(stateRef.current.order, answers);
+    const next = { ...stateRef.current, order: result.job };
+    stateRef.current = next;
+    setState(next);
+    return { status: "ok" as const, answered: result.answered };
   }
 
   function reset() {
@@ -93,6 +102,7 @@ export function CustomerRevisionDemo({ initialState }: { initialState?: Customer
       revision={view.revision}
       intakePending={pendingIntakeLabels(state.order)}
       briefPending={pendingBriefQuestionLabels(state.order)}
+      onAnswer={answer}
       workerName={SAMPLE_WORKER_NAME}
       dueLabel={`${view.daysLeft}일 남음`}
       stage={customerStageOf(state.order)}

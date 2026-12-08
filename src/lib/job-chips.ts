@@ -1,9 +1,9 @@
-import { getRevisionSummary, type Job } from "@/lib/domain";
+import { getRevisionSummary, newBriefAnswerCount, type Job } from "@/lib/domain";
 
 /**
  * 상태 칩(알약, 디자인 A 3절 4번). 색 규칙: 파랑=진행·수정, 주황=기다림(자료 대기·고객 대기·확인 대기·수정 거의 다 씀),
  * 빨강=지연만, 초록=완료만, 회색=끝난 일감의 보조 정보.
- * 판정 기준은 오늘 화면이 쓰던 것을 그대로 옮겼다(새 규칙 없음).
+ * 판정 기준은 오늘 화면이 쓰던 것을 그대로 옮겼다. 2026-12-08: 아직 보지 않은 고객 링크 답 '새 답 n'(주황)을 더했다.
  */
 export type ChipTone = "blue" | "amber" | "red" | "green" | "gray";
 export type Chip = { label: string; tone: ChipTone };
@@ -40,6 +40,9 @@ export function jobChips(job: Job, today: string): { status: Chip; extras: Chip[
   if (job.status === "active") {
     if (hasMaterialWaiting(job)) extras.push({ label: "자료 대기", tone: "amber" });
     if (revision.pending > 0) extras.push({ label: `확인 대기 ${revision.pending}건`, tone: "amber" });
+    // 제작자가 아직 일감 화면에서 보지 않은 고객 링크 답(확인할 것이라 확인 대기와 같은 주황).
+    const newAnswers = newBriefAnswerCount(job);
+    if (newAnswers > 0) extras.push({ label: `새 답 ${newAnswers}`, tone: "amber" });
   }
   return {
     status,

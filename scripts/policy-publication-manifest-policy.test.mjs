@@ -10,8 +10,8 @@ describe("public policy publication manifest", () => {
     const manifest = loadPolicyPublicationManifest();
     expect(validatePolicyPublicationManifest(manifest)).toMatchObject({
       finalized: false,
-      termsVersion: "2026-11-13-beta.6",
-      privacyVersion: "2026-11-13-beta.6",
+      termsVersion: "2026-12-08-beta.7",
+      privacyVersion: "2026-12-08-beta.7",
     });
   });
 

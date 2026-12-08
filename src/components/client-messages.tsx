@@ -21,11 +21,14 @@ type Pin = { situation: MessageSituation; known: MessageSituation[] };
 export function ClientMessages({
   job,
   link,
+  localOnly = false,
   today,
   onStartShared,
 }: {
   job: Job;
   link: string | null;
+  /** 이 브라우저 저장 모드: 시작 안내에서 '링크에서 바로 답하셔도 돼요' 줄을 뺀다. */
+  localOnly?: boolean;
   today: string;
   onStartShared?: () => void;
 }) {
@@ -44,7 +47,7 @@ export function ClientMessages({
   if (situations.length === 0) return null;
   // 고른 상황이 일감 상태가 바뀌어 사라져도 맨 앞 상황으로 돌아간다.
   const situation = !released && pin && situations.includes(pin.situation) ? pin.situation : situations[0];
-  const message = situationMessage(situation, { job, link });
+  const message = situationMessage(situation, { job, link, localOnly });
 
   const choose = (next: MessageSituation) => {
     setPin({ situation: next, known: situations });

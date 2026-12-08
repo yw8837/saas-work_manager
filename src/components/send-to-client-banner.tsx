@@ -56,7 +56,7 @@ export function SendToClientBanner({
   const [copyFailed, setCopyFailed] = useState<CopyTarget | null>(null);
   const linkInputRef = useRef<HTMLInputElement>(null);
   const messageTextRef = useRef<HTMLTextAreaElement>(null);
-  const message = clientShareMessage({ clientLabel, title, included, remaining, dueDate, link, pendingIntake, pendingQuestions });
+  const message = clientShareMessage({ clientLabel, title, included, remaining, dueDate, link, pendingIntake, pendingQuestions, localOnly });
 
   const copy = async (target: CopyTarget) => {
     if (!ready) return;

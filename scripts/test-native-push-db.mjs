@@ -72,7 +72,7 @@ try {
   await db.exec(await readFile(resolve("supabase/tests/revision_pending_submit.sql"), "utf8"));
   await db.exec(await readFile(resolve("supabase/tests/workspace_fee_fields.sql"), "utf8"));
   await db.exec(await readFile(resolve("supabase/tests/public_revision_status.sql"), "utf8"));
-  await db.exec(await readFile(resolve("supabase/tests/policy_beta6_acceptance.sql"), "utf8"));
+  await db.exec(await readFile(resolve("supabase/tests/policy_beta7_acceptance.sql"), "utf8"));
   await db.exec(await readFile(resolve("supabase/tests/single_beta_code.sql"), "utf8"));
   await db.exec(await readFile(resolve("supabase/tests/account_delete_with_requests.sql"), "utf8"));
   await db.exec(await readFile(resolve("supabase/tests/review_hardening.sql"), "utf8"));
@@ -80,10 +80,32 @@ try {
   await db.exec(await readFile(resolve("supabase/tests/public_revision_addons.sql"), "utf8"));
   await db.exec(await readFile(resolve("supabase/tests/public_revision_manual_requests.sql"), "utf8"));
   await db.exec(await readFile(resolve("supabase/tests/public_revision_brief_pending.sql"), "utf8"));
+  await db.exec(await readFile(resolve("supabase/tests/public_brief_answers.sql"), "utf8"));
+  // 착수 전 질문·고객 답 다듬기를 앱(engine.ts, src/lib/domain/brief-text.test.ts)과 같은 입력 표로 확인한다.
+  // 질문의 화면 글은 1단계 brief_pending과 같은 식 left(btrim(글), 80)이다(그 함수는 고치지 않는다).
+  const textCases = JSON.parse(await readFile(resolve("supabase/tests/brief_text_cases.json"), "utf8"));
+  const expandText = (value) => typeof value === "string" ? value : `${value.before ?? ""}${value.text.repeat(value.times)}${value.after ?? ""}`;
+  for (const item of textCases.answers) {
+    const { rows } = await db.query(
+      "select ilgam_private.brief_answer_text($1) as text, char_length(ilgam_private.brief_answer_text($1)) as code_points",
+      [expandText(item.input)],
+    );
+    assert.equal(rows[0].text, expandText(item.expected), `brief answer text: ${item.name}`);
+    assert.equal(rows[0].code_points, item.codePoints, `brief answer length: ${item.name}`);
+  }
+  for (const item of textCases.questions) {
+    const { rows } = await db.query(
+      "select left(btrim($1), 80) as label, ilgam_private.brief_question_key($1) as key, ilgam_private.brief_question_key(left(btrim($1), 80)) as label_key",
+      [expandText(item.input)],
+    );
+    assert.equal(rows[0].label, expandText(item.label), `brief question label: ${item.name}`);
+    assert.equal(rows[0].key, expandText(item.key), `brief question key: ${item.name}`);
+    assert.equal(rows[0].label_key, expandText(item.key), `brief question label key: ${item.name}`);
+  }
   const access = await db.query(await readFile(resolve("supabase/tests/rpc_execution_surface.sql"), "utf8"));
-  assert.equal(access.rows.length, 25);
+  assert.equal(access.rows.length, 26);
   assert.ok(access.rows.every((row) => row.passed), JSON.stringify(access.rows.filter((row) => !row.passed)));
-  console.log("PASS: native SQL contract, deletion regression, pending revision submit, fee fields round trip, public link status view, policy beta.6 acceptance, signup source, public link addons, public link manual requests, public link brief pending, 25 RPC privilege checks (ephemeral PGlite).");
+  console.log("PASS: native SQL contract, deletion regression, pending revision submit, fee fields round trip, public link status view, policy beta.7 acceptance, signup source, public link addons, public link manual requests, public link brief pending, public link brief answers, 26 RPC privilege checks (ephemeral PGlite).");
 } catch (error) {
   console.error(`FAIL: ${error.message}`);
   if (error.where) console.error(error.where);

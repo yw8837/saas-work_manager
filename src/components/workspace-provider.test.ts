@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { completeRevision, getRevisionSummary, recordRevision } from "@/lib/domain";
+import { answerBriefQuestions, clearBriefCustomerAnswer, completeRevision, getRevisionSummary, recordRevision, setBriefQuestionNote, toggleBriefQuestion } from "@/lib/domain";
 import { createSeedState } from "@/lib/store";
 import { describe, expect, it } from "vitest";
 import {
@@ -358,5 +358,205 @@ describe("화면에 보이는 저장 오류 문구", () => {
       expect(literals.length, file).toBeGreaterThan(0);
       expect(literals.filter((text) => text.includes("동기화")), file).toEqual([]);
     }
+  });
+});
+
+// 2026-12-08: 고객이 링크에서 착수 전 질문에 답하면 서버 문서 버전이 올라 제작자 저장이 충돌한다.
+// 규칙: 서버가 바뀐 것이 '고객 답만 붙은 것'(그 질문의 customerAnswer·customerAnsweredAt·answeredAt만 달라짐)이면 수정 요청 덧붙임처럼 안전하게 합친다.
+// 제작자가 같은 질문을 같은 때 바꿨으면 고객 답 세 칸은 서버 것을, 메모(note) 등 나머지는 제작자 것을 따른다.
+describe("저장 충돌: 고객이 링크에서 보낸 답", () => {
+  const answeredAt = "2026-08-16T01:00:00.000Z";
+
+  function withCustomerAnswer(state: ReturnType<typeof createSeedState>, index: number, answer: string, at = answeredAt) {
+    const next = clone(state);
+    next.jobs[0] = answerBriefQuestions(next.jobs[0], [{ question: next.jobs[0].briefQuestions![index].question, answer }], at).job;
+    return next;
+  }
+
+  it("서버에 고객 답만 붙었으면 '추가만'으로 보고, 제작자 쪽 변경과 고객 답을 둘 다 남긴다", () => {
+    const previous = createSeedState("2026-08-15");
+    const remote = withCustomerAnswer(previous, 0, "예약 받기");
+    expect(isPublicRevisionAppendOnly(previous, remote)).toBe(true);
+
+    const local = clone(previous);
+    local.jobs[0] = { ...local.jobs[0], title: "이 기기에서 바꾼 제목" };
+    local.jobs[0].briefQuestions![1] = { ...local.jobs[0].briefQuestions![1], note: "다른 질문 메모" };
+    local.jobs[0].tasks[0].status = "done";
+
+    const resolved = resolveHostedSaveConflict(previous, local, remote);
+    expect(resolved.conflicts).toEqual([]);
+    const job = resolved.state.jobs[0];
+    expect(job.title).toBe("이 기기에서 바꾼 제목");
+    expect(job.tasks[0].status).toBe("done");
+    expect(job.briefQuestions![0]).toMatchObject({ customerAnswer: "예약 받기", customerAnsweredAt: answeredAt, answeredAt });
+    expect(job.briefQuestions![1].note).toBe("다른 질문 메모");
+  });
+
+  it("제작자가 같은 질문의 메모와 '답 받음'을 같은 때 바꿨으면, 고객 답 세 칸은 서버 것을, 메모는 제작자 것을 따른다", () => {
+    const previous = createSeedState("2026-08-15");
+    const remote = withCustomerAnswer(previous, 0, "예약 받기");
+    const local = clone(previous);
+    const questionId = local.jobs[0].briefQuestions![0].id;
+    local.jobs[0] = toggleBriefQuestion(setBriefQuestionNote(local.jobs[0], questionId, "전화로 들은 답"), questionId, "2026-08-16T02:00:00.000Z");
+
+    const resolved = resolveHostedSaveConflict(previous, local, remote);
+    expect(resolved.conflicts).toEqual([]);
+    expect(resolved.state.jobs[0].briefQuestions![0]).toEqual({
+      ...previous.jobs[0].briefQuestions![0],
+      note: "전화로 들은 답",
+      customerAnswer: "예약 받기",
+      customerAnsweredAt: answeredAt,
+      answeredAt,
+    });
+  });
+
+  it("서버 문서가 키 순서를 바꿔 돌려줘도(jsonb) 고객 답만 붙은 질문으로 알아본다", () => {
+    const previous = createSeedState("2026-08-15");
+    const remote = withCustomerAnswer(previous, 0, "예약 받기");
+    const { answeredAt: at, customerAnswer, customerAnsweredAt, id, question } = remote.jobs[0].briefQuestions![0];
+    remote.jobs[0].briefQuestions![0] = { id, answeredAt: at, question, customerAnswer, customerAnsweredAt };
+    expect(isPublicRevisionAppendOnly(previous, remote)).toBe(true);
+  });
+
+  it("고객 답과 함께 다른 칸(다른 기기의 메모·질문 글·답 받은 시각만)이 바뀌었으면 '추가만'이 아니다", () => {
+    const previous = createSeedState("2026-08-15");
+    const noteChanged = withCustomerAnswer(previous, 0, "예약 받기");
+    noteChanged.jobs[0].briefQuestions![0] = { ...noteChanged.jobs[0].briefQuestions![0], note: "다른 기기 메모" };
+    expect(isPublicRevisionAppendOnly(previous, noteChanged)).toBe(false);
+
+    // 다른 기기에서 '답 받음'만 체크한 것(고객 답 없음)은 고객 답이 붙은 게 아니다.
+    const checkedElsewhere = clone(previous);
+    checkedElsewhere.jobs[0] = toggleBriefQuestion(checkedElsewhere.jobs[0], checkedElsewhere.jobs[0].briefQuestions![0].id, answeredAt);
+    expect(isPublicRevisionAppendOnly(previous, checkedElsewhere)).toBe(false);
+  });
+
+  it("다른 기기 변경과 고객 답이 함께 와 3갈래로 합칠 때도 같은 질문의 고객 답 세 칸은 서버 것을 따르고 충돌로 멈추지 않는다", () => {
+    const previous = createSeedState("2026-08-15");
+    const remote = withCustomerAnswer(previous, 0, "예약 받기");
+    remote.jobs[0] = { ...remote.jobs[0], title: "다른 기기 제목" };
+    expect(isPublicRevisionAppendOnly(previous, remote)).toBe(false);
+    const local = clone(previous);
+    const questionId = local.jobs[0].briefQuestions![0].id;
+    local.jobs[0] = toggleBriefQuestion(setBriefQuestionNote(local.jobs[0], questionId, "이 기기 메모"), questionId, "2026-08-16T02:00:00.000Z");
+
+    const resolved = resolveHostedSaveConflict(previous, local, remote);
+    expect(resolved.conflicts).toEqual([]);
+    expect(resolved.state.jobs[0].title).toBe("다른 기기 제목");
+    expect(resolved.state.jobs[0].briefQuestions![0]).toMatchObject({ note: "이 기기 메모", customerAnswer: "예약 받기", customerAnsweredAt: answeredAt, answeredAt });
+  });
+
+  it("제작자가 '답 받음'을 풀어 다시 묻는 중에 고객이 다시 답하면 새 답이 붙고, 같은 답이면 푼 상태를 되살리지 않는다", () => {
+    const answered = withCustomerAnswer(createSeedState("2026-08-15"), 0, "예약");
+    const questionId = answered.jobs[0].briefQuestions![0].id;
+    // 제작자가 '답 받음'을 풀고 저장까지 끝낸 상태(고객 답은 남음).
+    const reopened = clone(answered);
+    reopened.jobs[0] = toggleBriefQuestion(reopened.jobs[0], questionId, "2026-08-16T03:00:00.000Z");
+
+    const reanswered = withCustomerAnswer(reopened, 0, "예약과 소개", "2026-08-16T04:00:00.000Z");
+    expect(isPublicRevisionAppendOnly(reopened, reanswered)).toBe(true);
+    const local = clone(reopened);
+    local.jobs[0] = setBriefQuestionNote(local.jobs[0], questionId, "메모");
+    const resolved = resolveHostedSaveConflict(reopened, local, reanswered);
+    expect(resolved.conflicts).toEqual([]);
+    expect(resolved.state.jobs[0].briefQuestions![0]).toMatchObject({ note: "메모", customerAnswer: "예약과 소개", answeredAt: "2026-08-16T04:00:00.000Z" });
+
+    // 서버에 새 고객 요청만 붙고, 이 기기는 '답 받음'을 풀었다: 고객 답이 같으니 푼 상태를 그대로 둔다.
+    const local2 = clone(answered);
+    local2.jobs[0] = toggleBriefQuestion(local2.jobs[0], questionId, "2026-08-16T03:00:00.000Z");
+    const remote2 = clone(answered);
+    remote2.jobs[0] = recordRevision(remote2.jobs[0], { revisionId: "r_public", source: "public", body: "새 고객 요청", submittedAt: "2026-08-16T05:00:00.000Z" }).job;
+    const resolved2 = resolveHostedSaveConflict(answered, local2, remote2);
+    expect(resolved2.conflicts).toEqual([]);
+    expect(resolved2.state.jobs[0].briefQuestions![0].answeredAt).toBeUndefined();
+    expect(resolved2.state.jobs[0].briefQuestions![0].customerAnswer).toBe("예약");
+  });
+
+  // 리뷰 MEDIUM 1 재현 순서: 초안 base에 답 없음 → 고객 답 → 화면에 얹힘 → 제작자가 '답 받음' 풂 → 복구 합치기.
+  it("이 기기가 서버와 같은 고객 답을 이미 받아 '답 받음'을 풀었으면, 3갈래 합치기가 푼 상태를 되돌리지 않는다", () => {
+    const base = createSeedState("2026-08-15");
+    const remote = withCustomerAnswer(base, 0, "예약 받기");
+    const questionId = remote.jobs[0].briefQuestions![0].id;
+    const local = clone(remote);
+    local.jobs[0] = toggleBriefQuestion(local.jobs[0], questionId, "2026-08-16T02:00:00.000Z");
+    expect(local.jobs[0].briefQuestions![0].answeredAt).toBeUndefined();
+
+    const merged = mergeConcurrentWorkspaceState(base, local, remote);
+    expect(merged.conflicts).toEqual([]);
+    expect(merged.state.jobs[0].briefQuestions![0].answeredAt).toBeUndefined();
+    expect(merged.state.jobs[0].briefQuestions![0]).toMatchObject({ customerAnswer: "예약 받기", customerAnsweredAt: answeredAt });
+  });
+
+  it("이 기기 답이 서버 것보다 옛것이면(또는 없으면) 3갈래 합치기는 서버의 새 답을 가져온다", () => {
+    const base = withCustomerAnswer(createSeedState("2026-08-15"), 0, "예약");
+    const questionId = base.jobs[0].briefQuestions![0].id;
+    const reopened = clone(base);
+    reopened.jobs[0] = toggleBriefQuestion(reopened.jobs[0], questionId, "2026-08-16T02:00:00.000Z");
+    const remote = withCustomerAnswer(reopened, 0, "예약과 소개", "2026-08-16T04:00:00.000Z");
+    remote.jobs[0] = { ...remote.jobs[0], title: "다른 기기 제목" };
+    const local = clone(reopened);
+    local.jobs[0] = setBriefQuestionNote(local.jobs[0], questionId, "메모");
+
+    const merged = mergeConcurrentWorkspaceState(reopened, local, remote);
+    expect(merged.conflicts).toEqual([]);
+    expect(merged.state.jobs[0].briefQuestions![0]).toMatchObject({ note: "메모", customerAnswer: "예약과 소개", answeredAt: "2026-08-16T04:00:00.000Z" });
+  });
+
+  it("'답 지우기'로 지운 답은 어느 합치기 경로에서도 서버에 남은 같은 시각의 답으로 되살아나지 않는다", () => {
+    const answered = withCustomerAnswer(createSeedState("2026-08-15"), 0, "예약 받기");
+    const questionId = answered.jobs[0].briefQuestions![0].id;
+    const cleared = clone(answered);
+    cleared.jobs[0] = clearBriefCustomerAnswer(cleared.jobs[0], questionId, "2026-08-16T03:00:00.000Z");
+    const expectCleared = (state: ReturnType<typeof createSeedState>) => {
+      expect(state.jobs[0].briefQuestions![0].customerAnswer).toBeUndefined();
+      expect(state.jobs[0].briefQuestions![0].customerAnsweredAt).toBeUndefined();
+      expect(state.jobs[0].briefQuestions![0].answeredAt).toBe(answeredAt);
+    };
+
+    // 1) 저장 대기열: 마지막으로 맞춘 서버본에 답이 남아 있어도.
+    expectCleared(preserveQueuedRevisionEvidence(cleared, cleared, answered));
+    // 2) 서버에 새 고객 요청만 붙은 '추가만' 경로.
+    const withRequest = clone(answered);
+    withRequest.jobs[0] = recordRevision(withRequest.jobs[0], { revisionId: "r_public", source: "public", body: "새 요청", submittedAt: "2026-08-16T05:00:00.000Z" }).job;
+    const appendOnly = resolveHostedSaveConflict(answered, cleared, withRequest);
+    expect(appendOnly.conflicts).toEqual([]);
+    expectCleared(appendOnly.state);
+    // 3) 3갈래: base에 답이 있을 때와 없을 때(초안 base가 답보다 옛것).
+    const changedElsewhere = clone(answered);
+    changedElsewhere.jobs[0] = { ...changedElsewhere.jobs[0], title: "다른 기기 제목" };
+    const threeWay = mergeConcurrentWorkspaceState(answered, cleared, changedElsewhere);
+    expect(threeWay.conflicts).toEqual([]);
+    expectCleared(threeWay.state);
+    const olderBase = mergeConcurrentWorkspaceState(createSeedState("2026-08-15"), cleared, changedElsewhere);
+    expect(olderBase.conflicts).toEqual([]);
+    expectCleared(olderBase.state);
+  });
+
+  it("새 답을 본 시각(customerAnswerSeenAt)은 제작자 값이라 두 기기가 따로 적어도 충돌하지 않고 늦은 값을 남긴다", () => {
+    const answered = withCustomerAnswer(createSeedState("2026-08-15"), 0, "예약 받기");
+    const local = clone(answered);
+    local.jobs[0].briefQuestions![0] = { ...local.jobs[0].briefQuestions![0], customerAnswerSeenAt: "2026-08-16T01:00:00.000Z" };
+    const remote = clone(answered);
+    remote.jobs[0].briefQuestions![0] = { ...remote.jobs[0].briefQuestions![0], customerAnswerSeenAt: "2026-08-16T02:00:00.000Z" };
+    const merged = mergeConcurrentWorkspaceState(answered, local, remote);
+    expect(merged.conflicts).toEqual([]);
+    expect(merged.state.jobs[0].briefQuestions![0].customerAnswerSeenAt).toBe("2026-08-16T02:00:00.000Z");
+
+    // 서버에 고객 답만 붙은 '추가만' 경로에서도 이 기기가 적은 본 시각은 남는다.
+    const previous = createSeedState("2026-08-15");
+    const remoteAnswer = withCustomerAnswer(previous, 0, "예약 받기");
+    const seenLocal = clone(previous);
+    seenLocal.jobs[0].briefQuestions![1] = { ...seenLocal.jobs[0].briefQuestions![1], customerAnswerSeenAt: "2026-08-10T00:00:00.000Z" };
+    const resolved = resolveHostedSaveConflict(previous, seenLocal, remoteAnswer);
+    expect(resolved.state.jobs[0].briefQuestions![1].customerAnswerSeenAt).toBe("2026-08-10T00:00:00.000Z");
+  });
+
+  it("저장을 기다리던 옛 편집본이 서버에 붙은 고객 답을 지우지 않는다", () => {
+    const previous = createSeedState("2026-08-15");
+    const queued = clone(previous);
+    queued.jobs[0] = { ...queued.jobs[0], title: "기다리던 편집" };
+    const lastSynced = withCustomerAnswer(previous, 0, "예약 받기");
+    const saved = preserveQueuedRevisionEvidence(queued, queued, lastSynced);
+    expect(saved.jobs[0].title).toBe("기다리던 편집");
+    expect(saved.jobs[0].briefQuestions![0].customerAnswer).toBe("예약 받기");
   });
 });

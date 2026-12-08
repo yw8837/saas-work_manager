@@ -19,6 +19,8 @@ import {
   customerStageFromProgress,
   pendingBriefQuestionLabels,
   pendingIntakeLabels,
+  type BriefAnswerInput,
+  type BriefAnswerResult,
   type CustomerProgress,
 } from "@/lib/domain";
 import { localToday } from "@/lib/store";
@@ -26,12 +28,13 @@ import {
   getHostedPublicRevisionSummary,
   getHostedRuntimeBoundary,
   getSupabaseBrowserClient,
+  submitHostedBriefAnswers,
   submitHostedPublicRevision,
   type PublicRevisionSummary,
 } from "@/lib/supabase";
 
 export function PublicRevisionForm({ token }: { token: string }) {
-  const { jobs, settings, hydrated, recordPublicRevision } = useWorkspace();
+  const { jobs, settings, hydrated, recordPublicRevision, answerPublicBriefQuestions } = useWorkspace();
   const hosted = useMemo(() => getHostedRuntimeBoundary().requestedMode === "hosted", []);
   const localMatch = useMemo(
     () => jobs.find((item) => item.revisionPortalToken === token),
@@ -47,6 +50,7 @@ export function PublicRevisionForm({ token }: { token: string }) {
   const [attempt, setAttempt] = useState(0);
   const [retrying, setRetrying] = useState(false);
   const retryIdentityRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const answerRetryIdentityRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   useEffect(() => {
     if (!hosted) return;
@@ -104,6 +108,36 @@ export function PublicRevisionForm({ token }: { token: string }) {
     const result = recordPublicRevision(token, content, name);
     if (!result) throw new Error("사용할 수 없는 링크예요.");
     return result.usage;
+  }
+
+  // 착수 전 질문에 링크에서 바로 답하기. 로그인 모드는 서버 함수, 이 브라우저 저장 모드는 같은 규칙으로 이 브라우저의 일감에 적는다.
+  async function submitAnswers(answers: BriefAnswerInput[]): Promise<BriefAnswerResult> {
+    if (hosted) {
+      const client = getSupabaseBrowserClient();
+      if (!client) throw new Error("링크를 열 수 없어요. 작업자에게 링크를 다시 받아 주세요.");
+      // 실패 뒤 같은 답을 다시 보내면 같은 키를 써서, 앞선 요청이 실제로 저장됐어도 두 번 적지 않는다.
+      const fingerprint = JSON.stringify(answers);
+      if (answerRetryIdentityRef.current?.fingerprint !== fingerprint) {
+        answerRetryIdentityRef.current = { fingerprint, key: crypto.randomUUID() };
+      }
+      const result = await submitHostedBriefAnswers(client, { token, answers, idempotencyKey: answerRetryIdentityRef.current.key });
+      if (result.status === "unsupported") return result;
+      answerRetryIdentityRef.current = null;
+      if (result.answered === answers.length) {
+        // 다 적혔으면 보낸 질문을 바로 목록에서 뺀다(곧 서버 요약으로 맞춘다). 일부만 적혔으면 어느 것인지 모르므로 서버 요약을 기다린다.
+        const sent = new Set(answers.map((item) => item.question));
+        setHostedSummary((current) => current?.briefPending
+          ? { ...current, briefPending: current.briefPending.filter((question) => !sent.has(question)) }
+          : current);
+      }
+      void getHostedPublicRevisionSummary(client, token)
+        .then((fresh) => { if (fresh) setHostedSummary(fresh); })
+        .catch(() => undefined);
+      return result;
+    }
+    const answered = answerPublicBriefQuestions(token, answers);
+    if (answered === null) throw new Error("사용할 수 없는 링크예요.");
+    return { status: "ok", answered };
   }
 
   if (loading || (!hosted && !hydrated)) {
@@ -169,6 +203,7 @@ export function PublicRevisionForm({ token }: { token: string }) {
       revision={revision}
       intakePending={intakePending}
       briefPending={briefPending}
+      onAnswer={submitAnswers}
       workerName={workerName}
       dueLabel={dueDate ? customerDueLabel(dueDate, localToday()) : undefined}
       stage={progress ? customerStageFromProgress(progress) : undefined}
